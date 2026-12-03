@@ -554,6 +554,10 @@ class TrueTempOptionsFlow(config_entries.OptionsFlow):
         return self.async_show_form(
             step_id="settings",
             errors=errors,
+            # "Next" while a pump mode entity is set, since saving then leads
+            # to its state-mapping page. Fixed when the page opens, so picking
+            # or clearing the entity on this page doesn't change the button.
+            last_step=not current.get(CONF_PUMP_MODE_ENTITY),
             data_schema=vol.Schema(
                 {
                     vol.Required(
