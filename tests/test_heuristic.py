@@ -1088,50 +1088,66 @@ class TestHeatCurveOffset:
         assert isinstance(value, int)
 
 
-class TestIndoorClimateOffset:
-    """`indoor_climate_offset_c` is the delta added to an indoor climate
-    entity's own target temperature — same magnitude and sign as
-    `heat_curve_offset_c(..., invert=False)`, but never rounded, since there
-    is only one universal convention for a climate entity's target (higher
-    means more heat) and no per-pump direction to flip.
-    """
+class TestIndoorSetpoint:
+    """Indoor-climate output sends only planned moves, in whole steps of the
+    climate entity's own setpoint step, rounded toward zero."""
 
-    indoor_climate_offset_c = staticmethod(heuristic.indoor_climate_offset_c)
+    move = staticmethod(heuristic.indoor_setpoint_move)
+    setpoint = staticmethod(heuristic.indoor_setpoint)
 
-    def test_more_heat_wanted_is_positive(self):
-        # Spoofed colder than raw -> more heat wanted -> target nudged up.
-        value = self.indoor_climate_offset_c(
-            compensated_outdoor_temp_c=-2.0, raw_outdoor_temp_c=3.0
-        )
-        assert value == pytest.approx(5.0)
+    def test_no_shift_sends_the_target(self):
+        assert self.setpoint(21.0, 0.0, 0.5) == (21.0, 0.0)
 
-    def test_less_heat_wanted_is_negative(self):
-        value = self.indoor_climate_offset_c(
-            compensated_outdoor_temp_c=6.0, raw_outdoor_temp_c=3.0
-        )
-        assert value == pytest.approx(-3.0)
+    def test_target_snaps_to_nearest_step(self):
+        assert self.setpoint(21.3, 0.0, 0.5)[0] == 21.5
+        assert self.setpoint(21.2, 0.0, 1.0)[0] == 21.0
+        assert self.setpoint(21.26, 0.0, 0.1)[0] == pytest.approx(21.3)
 
-    def test_no_compensation_is_zero(self):
-        assert self.indoor_climate_offset_c(
-            compensated_outdoor_temp_c=3.0, raw_outdoor_temp_c=3.0
-        ) == pytest.approx(0.0)
+    def test_brake_lowers_and_rounds_toward_zero(self):
+        assert self.setpoint(21.0, 1.7, 0.5) == (19.5, 1.5)
+        assert self.setpoint(21.0, 1.7, 1.0) == (20.0, 1.0)
+        assert self.setpoint(21.0, 1.7, 0.1)[0] == pytest.approx(19.3)
 
-    def test_matches_heat_curve_offset_unrounded(self):
-        # Same formula as heat_curve_offset_c(invert=False), just not rounded
-        # to a whole number.
-        assert self.indoor_climate_offset_c(
-            compensated_outdoor_temp_c=-2.6, raw_outdoor_temp_c=3.0
-        ) == pytest.approx(5.6)
+    def test_small_brake_below_one_step_is_no_brake(self):
+        assert self.setpoint(21.0, 0.3, 0.5) == (21.0, 0.0)
+        assert self.setpoint(21.0, 0.9, 1.0) == (21.0, 0.0)
 
-    def test_scales_by_spoof_per_indoor_c(self):
-        # Degrees of outdoor spoof only equal degrees of indoor target while
-        # spoof_per_indoor_c is 1.0 — otherwise the result must be divided by
-        # it to land back in indoor-target degrees.
-        assert self.indoor_climate_offset_c(
-            compensated_outdoor_temp_c=-2.0,
-            raw_outdoor_temp_c=3.0,
-            spoof_per_indoor_c=2.0,
-        ) == pytest.approx(2.5)
+    def test_precharge_raises_and_rounds_toward_zero(self):
+        assert self.setpoint(21.0, -0.8, 0.5) == (21.5, -0.5)
+        assert self.setpoint(21.0, -0.8, 1.0) == (21.0, 0.0)
+
+    def test_float_noise_at_a_boundary_counts_as_reached(self):
+        assert self.move(0.3, 0.1) == pytest.approx(0.3)
+
+    def test_hysteresis_holds_previous_step_near_boundary(self):
+        # Shift hovering just below 1.0 after a 1.0 move: keep 1.0.
+        assert self.move(0.9, 0.5, previous_move=1.0) == 1.0
+        # Just above 1.5 after a 1.0 move: keep 1.0 until 1.625.
+        assert self.move(1.6, 0.5, previous_move=1.0) == 1.0
+        assert self.move(1.65, 0.5, previous_move=1.0) == 1.5
+        # Well below the band: drop.
+        assert self.move(0.8, 0.5, previous_move=1.0) == 0.5
+
+    def test_hysteresis_delays_starting_a_brake(self):
+        assert self.move(0.55, 0.5, previous_move=0.0) == 0.0
+        assert self.move(0.65, 0.5, previous_move=0.0) == 0.5
+
+    def test_release_is_never_delayed(self):
+        assert self.move(0.0, 0.5, previous_move=1.0) == 0.0
+
+    def test_direction_change_is_not_held(self):
+        assert self.move(-0.5, 0.5, previous_move=0.5) == -0.5
+
+    def test_ties_round_up(self):
+        assert self.setpoint(21.25, 0.0, 0.5)[0] == 21.5
+        assert self.setpoint(21.75, 0.0, 0.5)[0] == 22.0
+
+    def test_move_from_another_step_is_not_held(self):
+        assert self.move(0.6, 1.0, previous_move=0.5) == 0.0
+
+    def test_rejects_non_positive_step(self):
+        with pytest.raises(ValueError):
+            self.move(1.0, 0.0)
 
 
 class TestHeatingHardLimitOffset:

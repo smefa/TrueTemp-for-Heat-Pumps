@@ -72,13 +72,11 @@ from .heuristic import (
     HeuristicResult,
     heat_curve_offset_c,
     heating_hard_limit_offset_c,
-    indoor_climate_offset_c,
 )
 from .holiday import HOLIDAY_PHASES
 from .learner import (
     FREEZE_REASON_COMPENSATION_OFF,
     FREEZE_REASON_NO_ELAPSED_TIME,
-    SPOOF_PER_INDOOR_C,
     bin_centre,
     bin_label,
     shared_weight,
@@ -265,8 +263,8 @@ class HeatPumpOffsetSensor(TrueTempEntity, SensorEntity):
 class IndoorClimateTargetSensor(TrueTempEntity, SensorEntity):
     """The output for OUTPUT_MODE_INDOOR_CLIMATE: the target temperature
     written to a room-sensor climate entity, mirroring exactly what
-    `_async_push_indoor_climate` sends — the occupant's own effective target
-    while compensation is off.
+    `_async_push_indoor_climate` sends — the occupant's own target while
+    compensation is off.
 
     Reports unavailable outside OUTPUT_MODE_INDOOR_CLIMATE. In that mode the
     compensated-outdoor and heat-pump-offset sensors are hidden; this is the
@@ -296,24 +294,11 @@ class IndoorClimateTargetSensor(TrueTempEntity, SensorEntity):
 
     @property
     def native_value(self) -> float | None:
-        result: HeuristicResult | None = self.coordinator.data
-        if result is None:
-            return None
-        if not self.coordinator.is_active:
-            return result.effective_indoor_target_c
-        if result.heating_hard_limit_engaged:
-            # Same fixed value `_async_push_indoor_climate` sends while the
-            # hard limit holds — see that method's docstring. Falling through
-            # to the raw-derived formula below would flap this sensor even
-            # though the pump itself now gets a stable number.
-            return result.effective_indoor_target_c + heating_hard_limit_offset_c(
-                invert=False
-            )
-        return result.effective_indoor_target_c + indoor_climate_offset_c(
-            result.compensated_outdoor_temp_c,
-            result.raw_outdoor_temp_c,
-            SPOOF_PER_INDOOR_C,
-        )
+        # Worked out once per cycle by the push itself (target, price move,
+        # step rounding, clamping), so this can never drift from what the
+        # entity is actually sent.
+        value = self.coordinator.indoor_climate_setpoint_c
+        return None if value is None else round(value, 2)
 
 
 class LearnedOffsetSensor(TrueTempEntity, SensorEntity):

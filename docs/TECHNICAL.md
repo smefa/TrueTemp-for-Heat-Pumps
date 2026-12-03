@@ -246,6 +246,33 @@ All under **Configure**, all skippable:
 - **Detailed local logging** — one line per cycle to a file in your config
   folder. Nothing leaves your machine.
 
+### Indoor-climate output mode
+
+A room-sensor `climate` entity (a pump's room unit, an air-to-air unit, a TRV
+or a plain thermostat) already holds the room at its own setpoint, and many
+of them do it close to on/off. So in this mode TrueTemp acts as a scheduler,
+not a second controller on the same room:
+
+- **Normally** the setpoint is your target (the vacation target while a
+  vacation plan is active).
+- **During a price brake** it is lowered by the sag the price setting allows
+  right now; **during a pre-charge** it is raised by the pre-charge amount.
+  The thermostat switches off (or on) and then holds the new level, so the
+  room can never overshoot the comfort budget.
+- **Steps:** moves are whole steps of the entity's own `target_temp_step`
+  attribute (0.5 °C, or 1 °F, when the entity does not report one), rounded
+  toward zero. A 0.3 °C brake on a 0.5 °C thermostat is no brake at all, and a
+  quarter step of hysteresis stops the setpoint flicking between two steps.
+  The target itself is rounded to the nearest step.
+- **Left out:** the learned offset, catch-up, wind and sun. The thermostat
+  corrects for those itself, and learning is paused in this mode
+  (`learning_paused_because` says so).
+- **Heating pause** sends the entity's `min_temp`; the hard heating limit
+  lowers the setpoint by a fixed amount; with compensation off the entity
+  simply sits at your target.
+
+Values are sent in Home Assistant's unit system (°C or °F).
+
 ### When to enable sun and wind
 
 Both are feedforward: they move the published temperature *before* the house has
@@ -693,7 +720,7 @@ Nine per zone, plus the vacation-plan entities above.
 | `climate.<name>` | The thermostat: target, on/off, price saving preset |
 | `sensor.<name>_compensated_outdoor_temperature` | The output when set to outdoor-sensor spoofing. Unavailable if you've picked one of the other two output modes instead |
 | `sensor.<name>_heat_pump_offset` | The output when set to write the pump's own heat-curve-offset input. Only created in that mode — removed automatically when the mode changes |
-| `sensor.<name>_indoor_climate_target_temperature` | The target temperature pushed to a room-sensor `climate` entity when set to indoor-climate output mode. Only created in that mode — removed automatically when the mode changes |
+| `sensor.<name>_indoor_climate_target_temperature` | The setpoint pushed to a room-sensor `climate` entity in indoor-climate output mode (see [Indoor-climate output mode](#indoor-climate-output-mode)). Only created in that mode — removed automatically when the mode changes |
 | `sensor.<name>_learned_offset` | What your house has taught it. **The one to graph** |
 | `sensor.<name>_status` | `ok` / `degraded` / `error`, plus everything about learning and the full output breakdown (every term and a plain-language reason) in attributes |
 | `switch.<name>_compensation_active` | Master on/off |
