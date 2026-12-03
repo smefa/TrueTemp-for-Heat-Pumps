@@ -149,6 +149,11 @@ async def async_get_config_entry_diagnostics(
             "configured": coordinator.indoor_sensor_total_configured,
             "readings": dict(coordinator.indoor_sensor_readings),
         },
+        # Optional heat pump signals, read and logged only — see heat_pump.py.
+        "heat_pump": {
+            "entities": coordinator.heat_pump_entity_ids(),
+            "reading": coordinator.heat_pump_reading.as_record(),
+        },
         "learner": {
             "latest": asdict(learner) if learner is not None else None,
             "total_samples": coordinator.learner_state.total_samples,

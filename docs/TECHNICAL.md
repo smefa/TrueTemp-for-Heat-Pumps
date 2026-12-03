@@ -226,8 +226,14 @@ still just as cautious on day one.
 All under **Configure**, all skippable:
 
 - **Extra indoor sensors** — up to four more (five total), combined with the
-  primary using `indoor_aggregation`. See
-  [Multiple indoor sensors](#multiple-indoor-sensors).
+  primary using `indoor_aggregation`. In **Settings**, under the collapsed
+  **Advanced** group. See [Multiple indoor sensors](#multiple-indoor-sensors).
+- **Sensor timeouts** — how many hours without a report before the indoor
+  or outdoor sensor counts as failed. Default 6 for both; 0 switches the check off.
+  Also under **Settings → Advanced**.
+- **Heat pump signals** — power, backup heat and pump mode, also under
+  **Settings → Advanced**. Read and logged only for now. See
+  [Heat pump signals](#heat-pump-signals).
 - **Sun and wind** — needs a weather entity. Each can be switched off
   separately, and both should be, unless your house actually meets the
   condition below. See [When to enable sun and wind](#when-to-enable-sun-and-wind).
@@ -245,6 +251,41 @@ All under **Configure**, all skippable:
   device gives it one — see the main README for why.
 - **Detailed local logging** — one line per cycle to a file in your config
   folder. Nothing leaves your machine.
+
+### Heat pump signals
+
+Three optional entities under **Settings → Advanced**. Each one is read and
+logged only: nothing in the control loop uses them yet. They exist to collect
+the data for later work on backup heat, hot water and defrost (keeping those
+periods out of learning first).
+
+Pumps report these facts in very different shapes, so TrueTemp asks for kinds
+of signal rather than one vendor's entities:
+
+- **Heat pump power** (`heat_pump_power_entity`) — a power sensor in W, kW or
+  MW, or an energy counter in Wh, kWh or MWh. For a counter, the power is the
+  average rate over the last 5–15 minutes. A sensor with no unit is ignored
+  rather than guessed, since W and kW differ by 1000×.
+- **Backup heat** (`backup_heat_entity`) — on/off (binary sensor, switch, or a
+  state like `on`, `active`, `idle`, `blocked`), or a number where above 0
+  means on. A
+  kW or W value is also kept as backup power; a percentage or step only says
+  on/off.
+- **Heat pump mode** (`pump_mode_entity`) — any entity whose states say what
+  the pump is doing: a priority or operating mode, or a valve that switches
+  to hot water. After saving, a second page asks which of its states mean
+  heating the house (`heating_states`), hot water (`hot_water_states`) and
+  defrost (`defrost_states`). It lists the entity's own options when it has
+  them; otherwise type the state exactly as Home Assistant shows it. Any other
+  state is `other`; with heating mapped, that means the pump is not heating
+  the house (off, pool, cooling, ...). Leave heating empty for an entity that
+  only shows hot water or defrost, such as a valve.
+
+The normalised reading appears on `sensor.<name>_status` as
+`heat_pump_power_kw`, `heat_pump_backup_active`, `heat_pump_backup_kw` and
+`heat_pump_mode` (only the ones with a value), in diagnostics under
+`heat_pump`, and in the data log (see
+[Local history logging](#local-history-logging)).
 
 ### When to enable sun and wind
 
@@ -285,7 +326,7 @@ into the learned offset within a day.
 The primary indoor sensor picked in Setup stays required and is still the
 zone's identity (its entity id is the config entry's `unique_id`) — that does
 not change. Up to four more can be added, either during setup or later via
-**Configure**, and `indoor_aggregation` decides how the extras and the
+**Configure → Settings → Advanced**, and `indoor_aggregation` decides how the extras and the
 primary combine into the single `indoor_temp_c` every downstream calculation
 sees:
 
@@ -846,6 +887,15 @@ Indoor is the exception with more than one issue key — see
 | `daily_pattern_potential_improvement_pct` | Upper bound on how much less the room would swing if acted on. `null` until scored for three days. |
 | `daily_pattern_by_hour_c` | 24 values, midnight first: how much warmer than usual each hour tends to be. `null` for an hour not seen yet. |
 
+**Heat pump signals** (read and logged only; each present only when it has a value — see [Heat pump signals](#heat-pump-signals))
+
+| Attribute | Meaning |
+| --- | --- |
+| `heat_pump_power_kw` | Power in kW, from a power sensor or the rate of an energy counter. |
+| `heat_pump_backup_active` | Whether backup heat is running. |
+| `heat_pump_backup_kw` | Backup heat power, only when that entity reports kW or W. |
+| `heat_pump_mode` | `heating`, `hot_water`, `defrost` or `other`, from your state mapping. |
+
 **Plumbing**
 
 | Attribute | Meaning |
@@ -989,6 +1039,13 @@ This exists because Home Assistant's recorder purges history (commonly ~10 days)
 and its long-term statistics keep only hourly aggregates — too coarse to judge a
 controller or replay a candidate change offline.
 
+With [heat pump signals](#heat-pump-signals) configured, each cycle's record
+carries a `heat_pump` object (`power_kw`, `backup_active`, `backup_kw`,
+`mode`, whichever have a value). Changes between cycles also go to
+`/config/truetemp_data/<entry_id>_heat_pump.jsonl`, since a backup heater
+step or a hot water run is shorter than a cycle. A change of backup heat or
+mode is written at once; a power-only change at most once a minute.
+
 Files rotate to a gzipped sibling at 10 MB and are never deleted automatically.
 
 ---
@@ -1020,8 +1077,9 @@ stored options are simply ignored — but:
   `sensor.*_auto_tune_*` or `select.*_tuning_mode` will break; those entities
   no longer exist.
 - `sensor.*_indoor_temperature`, `*_outdoor_temperature`,
-  `*_indoor_temperature_error`, `*_price_shift_applied` and `*_power_draw` are
-  now attributes on the main sensor or on `status`.
+  `*_indoor_temperature_error` and `*_price_shift_applied` are now attributes
+  on the main sensor or on `status`. `*_power_draw` was removed with no
+  replacement; TrueTemp does not read the heat pump's power.
 - Learning starts fresh. The old estimator's state is not carried over — it
   failed validation, so seeding from it would import its error.
 - **Compensation now defaults to on.** An existing install keeps whatever the

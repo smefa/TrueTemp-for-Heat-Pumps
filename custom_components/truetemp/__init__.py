@@ -200,6 +200,22 @@ async def async_setup_entry(hass: HomeAssistant, entry: TrueTempConfigEntry) -> 
             async_track_state_change_event(hass, watched, _async_source_state_changed)
         )
 
+    # Heat pump signals are only read and logged (docs/plan_heat_pump_power.md
+    # step 1), so a change logs the new reading without a full refresh.
+    heat_pump_ids = coordinator.heat_pump_entity_ids()
+    if heat_pump_ids:
+
+        async def _async_heat_pump_state_changed(
+            event: Event[EventStateChangedData],
+        ) -> None:
+            await coordinator.async_heat_pump_changed()
+
+        entry.async_on_unload(
+            async_track_state_change_event(
+                hass, heat_pump_ids, _async_heat_pump_state_changed
+            )
+        )
+
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     return True
 

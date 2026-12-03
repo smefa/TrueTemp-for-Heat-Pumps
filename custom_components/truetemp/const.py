@@ -147,6 +147,20 @@ CONF_ENABLE_WEATHER_LOOKAHEAD = "enable_weather_lookahead"
 # --- Config / options keys: plumbing --------------------------------------
 CONF_ENABLE_DATA_LOGGING = "enable_data_logging"
 
+# --- Config / options keys: heat pump signals (read and logged only) ------
+# All optional, vendor-neutral kinds of signal rather than vendor entities;
+# see heat_pump.py and docs/plan_heat_pump_power.md. Nothing steers on them yet.
+# A W/kW power sensor, or a Wh/kWh/MWh counter whose rate is derived.
+CONF_HEAT_PUMP_POWER_ENTITY = "heat_pump_power_entity"
+# On/off, or any number where >0 means backup/auxiliary heat is running.
+CONF_BACKUP_HEAT_ENTITY = "backup_heat_entity"
+# Any entity whose states say what the pump is doing; the user maps which of
+# them mean heating the house, hot water and defrost (the lists below).
+CONF_PUMP_MODE_ENTITY = "pump_mode_entity"
+CONF_HEATING_STATES = "heating_states"
+CONF_HOT_WATER_STATES = "hot_water_states"
+CONF_DEFROST_STATES = "defrost_states"
+
 # The vacation plan list (see docs/plan_vacation_plans.md), a list of
 # vacation.serialize_plan()-shaped dicts. Written either through the options
 # flow's "vacation" pages (config_flow.py) or, for the dashboard card,
@@ -198,6 +212,12 @@ KNOWN_CONFIG_KEYS = frozenset(
         CONF_ENABLE_WIND_INPUT,
         CONF_ENABLE_WEATHER_LOOKAHEAD,
         CONF_ENABLE_DATA_LOGGING,
+        CONF_HEAT_PUMP_POWER_ENTITY,
+        CONF_BACKUP_HEAT_ENTITY,
+        CONF_PUMP_MODE_ENTITY,
+        CONF_HEATING_STATES,
+        CONF_HOT_WATER_STATES,
+        CONF_DEFROST_STATES,
         CONF_VACATION_PLANS,
     }
 )
@@ -224,13 +244,11 @@ DEFAULT_ENABLE_WIND_INPUT = False
 # silently change what an existing install publishes.
 DEFAULT_ENABLE_WEATHER_LOOKAHEAD = False
 DEFAULT_ENABLE_DATA_LOGGING = False
-# Off, same reason as the toggles above: an upgrade must not start failing a
-# sensor that used to be accepted.
-DEFAULT_OUTDOOR_SENSOR_MAX_AGE_HOURS = 0
-# Applied to new installs and shown in the options form; entries that predate
-# the option stay at 0 (off). Generous because sensors that report only on
-# change can stay quiet for hours.
-DEFAULT_INDOOR_SENSOR_MAX_AGE_HOURS = 4
+# Sensor timeouts, also used by installs that never saved them (0 = off).
+# Generous because sensors that report only on change can stay quiet for
+# hours; six hours of silence means the sensor is gone.
+DEFAULT_OUTDOOR_SENSOR_MAX_AGE_HOURS = 6
+DEFAULT_INDOOR_SENSOR_MAX_AGE_HOURS = 6
 DEFAULT_OUTPUT_MODE = OUTPUT_MODE_OUTDOOR_SPOOF
 DEFAULT_HEAT_CURVE_OFFSET_INVERT = False
 

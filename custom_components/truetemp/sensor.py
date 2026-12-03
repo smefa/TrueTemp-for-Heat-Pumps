@@ -711,6 +711,12 @@ class StatusSensor(TrueTempEntity, SensorEntity):
                 }
             )
 
+        # --- Heat pump signals (read and logged only) -------------------------
+        # Only the fields that have a value, so nothing appears unless the
+        # user picked a heat pump entity under Settings > Advanced.
+        for key, value in self.coordinator.heat_pump_reading.as_record().items():
+            attrs[f"heat_pump_{key}"] = value
+
         # --- Plumbing --------------------------------------------------------
         attrs["data_logging_enabled"] = self.coordinator.data_logging_enabled
         if self.coordinator.data_log_path:
