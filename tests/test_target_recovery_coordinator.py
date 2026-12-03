@@ -92,6 +92,7 @@ def coordinator():
         CONF_EXCESS_HEAT_MARGIN_C=const.CONF_EXCESS_HEAT_MARGIN_C,
         DEFAULT_EXCESS_HEAT_MARGIN_C=const.DEFAULT_EXCESS_HEAT_MARGIN_C,
         OUTPUT_MODE_OUTDOOR_SPOOF=const.OUTPUT_MODE_OUTDOOR_SPOOF,
+        OUTPUT_MODE_INDOOR_CLIMATE=const.OUTPUT_MODE_INDOOR_CLIMATE,
         HeuristicInputs=heuristic.HeuristicInputs, compute=heuristic.compute,
         recoverable_sag_c=learner.recoverable_sag_c,
         TAU_I_LAG_MULTIPLE=learner.TAU_I_LAG_MULTIPLE,
@@ -358,6 +359,7 @@ def test_external_pause_freezes_learning_in_every_output_mode(coordinator, mode)
     instance.refresh(indoor_temp_c=20.0, indoor_contributing=frozenset({"room"}))
     assert instance.heating_pause.active
     assert seen[-1].heating_pause
+    assert seen[-1].indoor_climate_output == (mode == const.OUTPUT_MODE_INDOOR_CLIMATE)
     assert instance.learner_state.bins == before.bins
     assert instance.learner_state.total_samples == before.total_samples
     assert not instance.lag_state.indoors_c

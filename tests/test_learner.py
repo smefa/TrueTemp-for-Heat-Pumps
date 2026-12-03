@@ -321,6 +321,17 @@ class TestFreezing:
         assert result.frozen
         assert result.hold_offset_c == pytest.approx(-1.5)
 
+    def test_indoor_climate_output_does_not_learn(self):
+        # A cold room would normally be integrated; in indoor-climate mode the
+        # room thermostat owns that error, so the bins must not move.
+        state = mature_state()
+        updated, result = learner.step(
+            state, make_inputs(indoor_temp_c=19.0, indoor_climate_output=True)
+        )
+        assert result.frozen
+        assert result.freeze_reason == learner.FREEZE_REASON_INDOOR_CLIMATE
+        assert updated.bins == state.bins
+
 
 class TestSaturation:
     def _saturating(self, state, steps, **overrides):

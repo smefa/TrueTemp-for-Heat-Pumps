@@ -434,6 +434,10 @@ class LearnerInputs:
     # integrator must not read it as drift. Defaults False so every existing
     # call site is unaffected.
     indoor_sensor_set_changed: bool = False
+    # True when TrueTemp drives a room-sensor climate entity. That device
+    # closes the loop on the room itself and gets only planned setpoints (see
+    # heuristic.indoor_setpoint), so there is nothing here to learn.
+    indoor_climate_output: bool = False
 
 
 @dataclass(frozen=True)
@@ -604,6 +608,11 @@ def effective_hold_offset(bins: tuple[OutdoorBin, ...], index: int) -> float:
 FREEZE_REASON_COMPENSATION_OFF = "compensation is off, so nothing is actually being applied"
 
 
+FREEZE_REASON_INDOOR_CLIMATE = (
+    "the room thermostat keeps the room on target in indoor-climate mode"
+)
+
+
 # The first step after a restart or reset has no previous step to measure from.
 FREEZE_REASON_NO_ELAPSED_TIME = "no elapsed time since the last step"
 
@@ -617,6 +626,8 @@ def _freeze_reason(inputs: LearnerInputs, state: LearnerState) -> str | None:
     """
     if not inputs.is_active:
         return FREEZE_REASON_COMPENSATION_OFF
+    if inputs.indoor_climate_output:
+        return FREEZE_REASON_INDOOR_CLIMATE
     if not inputs.indoor_data_available or inputs.indoor_temp_c is None:
         return "indoor sensor unavailable"
     if inputs.indoor_sensor_set_changed:

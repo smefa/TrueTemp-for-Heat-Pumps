@@ -128,7 +128,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass
-from math import cos, radians, sin
+from math import cos, floor, radians, sin
 
 MODEL_VERSION = "compose_v2"
 
@@ -1815,28 +1815,74 @@ def heat_curve_offset_c(
     return round(delta_c if invert else -delta_c)
 
 
-def indoor_climate_offset_c(
-    compensated_outdoor_temp_c: float,
-    raw_outdoor_temp_c: float,
-    spoof_per_indoor_c: float = 1.0,
-) -> float:
-    """The delta to add to an indoor climate entity's own target temperature,
-    for pumps (or TRVs) that expose a room-sensor climate entity to steer
-    instead of a spoofed outdoor sensor or a native curve-offset dial.
+# --- Indoor-climate output: a setpoint scheduler -----------------------------
+# A room-sensor climate entity (a pump's room unit, an air-to-air unit, a TRV
+# or a plain thermostat) already holds the room at its setpoint by itself, and
+# many of them do it close to on/off. Steering it with the full outdoor offset
+# would put a second controller on the same room: the learner, catch-up and
+# wind/sun nudges would fight the device's own loop, and each small nudge turns
+# into a full on or off. So indoor-climate mode sends only the planned moves:
+# the (vacation-effective) target, lowered during a price brake and raised
+# during a pre-charge, rounded to the entity's own setpoint step.
+#
+# The move is rounded TOWARD ZERO: a 0.3 degree brake on a thermostat with a
+# 0.5 degree step is no brake at all rather than a 0.5 degree one, so a move
+# never exceeds the comfort budget the heuristic planned. A quarter-step of
+# hysteresis keeps the setpoint from flicking between two steps while the
+# planned shift hovers at a boundary (a cold-weather taper moving with the
+# outdoor temperature, say).
+INDOOR_SETPOINT_HYSTERESIS_STEPS = 0.25
+# Absorbs float noise such as 0.3 / 0.1 = 2.9999999999999996.
+_STEP_EPS = 1e-6
 
-    Same *outdoor-spoof* magnitude as `heat_curve_offset_c(..., invert=False)`,
-    but converted from degrees of outdoor spoof to degrees of indoor target via
-    `spoof_per_indoor_c` (see `HeuristicParams.spoof_per_indoor_c`) before
-    returning, since this output lands on an indoor-facing entity, not an
-    outdoor-facing one — the two only happen to be numerically identical while
-    that constant is 1.0. Never rounded to a whole number: a climate entity's
-    target step (commonly 0.1-0.5 degC) is finer than a curve-offset dial's
-    integer one. There is also no invert flag here — raising a climate
-    entity's target always means "call for more heat", the same universal
-    direction `invert=False` already matches, so unlike a pump's proprietary
-    curve dial there is no per-pump convention to flip.
+
+def indoor_setpoint_move(
+    planned_shift: float, step: float, previous_move: float | None = None
+) -> float:
+    """The setpoint move for `planned_shift` (positive = brake, so the
+    setpoint goes DOWN; negative = pre-charge, setpoint goes UP), as a whole
+    number of `step`s rounded toward zero. Units are the caller's: shift and
+    step must share one.
+
+    `previous_move` is the move sent last cycle. It is kept while the shift
+    stays within a quarter step of the band that produced it, so a shift at a
+    step boundary does not toggle the setpoint every cycle. Releasing is never
+    delayed: a shift of zero always gives zero.
     """
-    return (raw_outdoor_temp_c - compensated_outdoor_temp_c) / spoof_per_indoor_c
+    if step <= 0.0:
+        raise ValueError("step must be positive")
+    magnitude = abs(planned_shift)
+    steps = int(magnitude / step + _STEP_EPS)
+    move = steps * step if planned_shift >= 0.0 else -steps * step
+    if previous_move is None or move == previous_move or planned_shift == 0.0:
+        return move
+    # A move left over from a different step (the entity or unit changed) is
+    # not a whole number of the new steps, so it is never held.
+    previous_steps = previous_move / step
+    if abs(previous_steps - round(previous_steps)) > _STEP_EPS:
+        return move
+    if previous_move != 0.0 and (previous_move > 0.0) != (planned_shift > 0.0):
+        return move
+    margin = INDOOR_SETPOINT_HYSTERESIS_STEPS * step
+    previous_magnitude = abs(previous_move)
+    if previous_magnitude - margin <= magnitude < previous_magnitude + step + margin:
+        return previous_move
+    return move
+
+
+def indoor_setpoint(
+    target: float,
+    planned_shift: float,
+    step: float,
+    previous_move: float | None = None,
+) -> tuple[float, float]:
+    """`(setpoint, move)` for indoor-climate output: `target` snapped to the
+    nearest `step` (halves up), minus `indoor_setpoint_move(...)`. All values
+    in one unit.
+    """
+    move = indoor_setpoint_move(planned_shift, step, previous_move)
+    base = floor(target / step + 0.5 + _STEP_EPS) * step
+    return round(base - move, 4), move
 
 
 # The delta `heat_curve_offset_c` would compute while the hard limit is

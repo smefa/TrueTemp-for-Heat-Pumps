@@ -144,7 +144,7 @@ from .heuristic import (
     compute,
     heat_curve_offset_c,
     heating_hard_limit_offset_c,
-    indoor_climate_offset_c,
+    indoor_setpoint,
     initial_price_spread_history,
     price_significance,
     resolve_heating_hard_limit_engaged,
@@ -264,6 +264,8 @@ HEAT_CURVE_OFFSET_FALLBACK_MAX_C = 10.0
 # anyway once available.
 INDOOR_CLIMATE_FALLBACK_MIN_C = 7.0
 INDOOR_CLIMATE_FALLBACK_MAX_C = 35.0
+# Climate entity attribute (homeassistant.components.climate.ATTR_TARGET_TEMP_STEP).
+ATTR_TARGET_TEMP_STEP = "target_temp_step"
 
 # Tolerance on the learner cadence. HA's scheduler jitters by a second or two,
 # and demanding the full interval would drop roughly every other step.
@@ -477,7 +479,14 @@ class TrueTempCoordinator(DataUpdateCoordinator[HeuristicResult]):
         self._last_ohmonwifi_value_c: float | None = None
         self._last_output_number_value_c: float | None = None
         self._last_heat_curve_offset_value_c: int | None = None
-        self._last_indoor_climate_value_c: float | None = None
+        # Indoor-climate channel: in the HA unit system, unlike the others.
+        self._last_indoor_climate_value: float | None = None
+        # The setpoint move (HA unit) sent last cycle, for the step
+        # hysteresis in `heuristic.indoor_setpoint_move`.
+        self._indoor_setpoint_move: float | None = None
+        # What the indoor-climate channel last worked out, in degC, for the
+        # diagnostic sensor. None until the first push in that mode.
+        self.indoor_climate_setpoint_c: float | None = None
         # When each channel last wrote successfully, so a stale-but-unchanged
         # cached value can be force-reasserted after OUTPUT_REASSERT_AFTER_CYCLES
         # even though it looks unchanged from here.
@@ -1512,6 +1521,9 @@ class TrueTempCoordinator(DataUpdateCoordinator[HeuristicResult]):
                     ),
                     estimated_solar_gain_c=estimated_solar_gain_c,
                     indoor_sensor_set_changed=indoor_sensor_set_changed,
+                    indoor_climate_output=(
+                        self.output_mode == OUTPUT_MODE_INDOOR_CLIMATE
+                    ),
                 ),
             )
             self.learner_step_active = self.is_active
@@ -2582,48 +2594,88 @@ class TrueTempCoordinator(DataUpdateCoordinator[HeuristicResult]):
         except Exception as err:  # noqa: BLE001 - best-effort, never break output
             _LOGGER.warning("Could not push to %s (ignored): %s", entity_id, err)
 
+    def _indoor_climate_step(self, entity_id: str, ha_unit: str) -> float:
+        """The climate entity's own setpoint step (`target_temp_step`), in the
+        HA unit system. An entity that does not report one gets the same
+        default the HA frontend dial uses: 0.5 for Celsius, 1 for Fahrenheit.
+        """
+        state = self.hass.states.get(entity_id)
+        raw = state.attributes.get(ATTR_TARGET_TEMP_STEP) if state is not None else None
+        if (
+            isinstance(raw, (int, float))
+            and not isinstance(raw, bool)
+            and math.isfinite(raw)
+            and raw > 0
+        ):
+            return float(raw)
+        return 1.0 if ha_unit == UnitOfTemperature.FAHRENHEIT else 0.5
+
     async def _async_push_indoor_climate(self, result: HeuristicResult) -> None:
-        """Push a target temperature to a room-sensor climate entity instead
-        of a faked outdoor reading or a native curve-offset dial, for pumps
-        (or TRVs) that expose one. Zero delta while compensation is off — the
-        same "preview without touching the pump" semantics the other two
-        output modes get, so the entity simply sits at the occupant's own
-        target.
+        """Push a setpoint to a room-sensor climate entity, for pumps, room
+        units or TRVs that expose one instead of an outdoor sensor or a
+        curve-offset dial.
+
+        The device closes the loop on the room itself, so only planned moves
+        are sent: the (vacation-effective) target, lowered during a price
+        brake and raised during a pre-charge, in whole steps of the entity's
+        own `target_temp_step` (see `heuristic.indoor_setpoint`). The learned
+        offset, catch-up and wind/sun terms are left out, and the learner is
+        paused in this mode. While compensation is off the entity sits at the
+        occupant's own target. Everything is worked out in the HA unit
+        system, which is what the climate service takes.
         """
         entity_id = self.indoor_climate_entity_id
         if not entity_id:
+            self.indoor_climate_setpoint_c = None
             return
+        ha_unit = self.hass.config.units.temperature_unit
+        per_c = 1.8 if ha_unit == UnitOfTemperature.FAHRENHEIT else 1.0
+        step = self._indoor_climate_step(entity_id, ha_unit)
+        target = TemperatureConverter.convert(
+            result.indoor_target_c, UnitOfTemperature.CELSIUS, ha_unit
+        )
+        move = 0.0
         if not self.is_active:
-            extra_c = 0.0
+            value, _ = indoor_setpoint(target, 0.0, step)
+        elif result.heating_paused:
+            # Clamped to the entity's own min_temp below.
+            value = float("-inf")
         elif result.heating_hard_limit_engaged:
-            # Same reason `_async_push_heat_curve_offset` special-cases this:
-            # raw keeps drifting with ordinary weather noise while the hard
-            # limit holds and `compensated_outdoor_temp_c` is pinned to a
-            # fixed ceiling during it, so deriving live from raw would flap.
-            extra_c = heating_hard_limit_offset_c(invert=False)
-        else:
-            extra_c = indoor_climate_offset_c(
-                result.compensated_outdoor_temp_c,
-                result.raw_outdoor_temp_c,
-                SPOOF_PER_INDOOR_C,
+            # A fixed drop below target, as whole steps like any other move.
+            value, _ = indoor_setpoint(
+                target, -heating_hard_limit_offset_c(invert=False) * per_c, step
             )
-        value = result.effective_indoor_target_c + extra_c
-        # The hard-limit path in particular can send effective_target - 5°C,
-        # which can fall below a TRV's floor; clamp to the entity's own
-        # min_temp/max_temp before the dedupe check for the same reason
-        # _async_push_heat_curve_offset does.
-        value = self._clamp_to_entity_range(
+        else:
+            value, move = indoor_setpoint(
+                target,
+                result.price_shift_applied_c * per_c,
+                step,
+                self._indoor_setpoint_move,
+            )
+        self._indoor_setpoint_move = move
+        # Clamp to the entity's own min_temp/max_temp (reported in the HA
+        # unit) so the service call is never rejected outright.
+        minimum, maximum = self._entity_bounds(
             entity_id,
-            float("-inf") if self.is_active and result.heating_paused else value,
             "min_temp",
             "max_temp",
-            INDOOR_CLIMATE_FALLBACK_MIN_C,
-            INDOOR_CLIMATE_FALLBACK_MAX_C,
+            TemperatureConverter.convert(
+                INDOOR_CLIMATE_FALLBACK_MIN_C, UnitOfTemperature.CELSIUS, ha_unit
+            ),
+            TemperatureConverter.convert(
+                INDOOR_CLIMATE_FALLBACK_MAX_C, UnitOfTemperature.CELSIUS, ha_unit
+            ),
         )
+        value = round(max(minimum, min(maximum, value)), 2)
+        self.indoor_climate_setpoint_c = TemperatureConverter.convert(
+            value, ha_unit, UnitOfTemperature.CELSIUS
+        )
+        # Half a step, so a one-step move on a 0.1-step entity is never
+        # mistaken for float noise.
         if (
-            self._last_indoor_climate_value_c is not None
-            and abs(value - self._last_indoor_climate_value_c)
-            < OUTPUT_WRITE_TOLERANCE_C
+            self._last_indoor_climate_value is not None
+            and abs(value - self._last_indoor_climate_value)
+            < min(OUTPUT_WRITE_TOLERANCE_C, step / 2)
             and not self._output_stale(self._last_indoor_climate_pushed_at)
         ):
             return
@@ -2634,7 +2686,7 @@ class TrueTempCoordinator(DataUpdateCoordinator[HeuristicResult]):
                 {"entity_id": entity_id, ATTR_TEMPERATURE: value},
                 blocking=True,
             )
-            self._last_indoor_climate_value_c = value
+            self._last_indoor_climate_value = value
             self._last_indoor_climate_pushed_at = dt_util.utcnow()
         except Exception as err:  # noqa: BLE001 - best-effort, never break output
             _LOGGER.warning("Could not push to %s (ignored): %s", entity_id, err)
