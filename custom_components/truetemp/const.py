@@ -147,6 +147,19 @@ CONF_ENABLE_WEATHER_LOOKAHEAD = "enable_weather_lookahead"
 # --- Config / options keys: plumbing --------------------------------------
 CONF_ENABLE_DATA_LOGGING = "enable_data_logging"
 
+# --- Config / options keys: heat pump signals (read and logged only) ------
+# All optional, vendor-neutral kinds of signal rather than vendor entities;
+# see heat_pump.py and docs/plan_heat_pump_power.md. Nothing steers on them yet.
+# A W/kW power sensor, or a Wh/kWh/MWh counter whose rate is derived.
+CONF_HEAT_PUMP_POWER_ENTITY = "heat_pump_power_entity"
+# On/off, or any number where >0 means backup/auxiliary heat is running.
+CONF_BACKUP_HEAT_ENTITY = "backup_heat_entity"
+# Any entity whose states say what the pump is doing; the user maps which of
+# them mean hot water and defrost (the two lists below).
+CONF_PUMP_MODE_ENTITY = "pump_mode_entity"
+CONF_HOT_WATER_STATES = "hot_water_states"
+CONF_DEFROST_STATES = "defrost_states"
+
 # The vacation plan list (see docs/plan_vacation_plans.md), a list of
 # vacation.serialize_plan()-shaped dicts. Written either through the options
 # flow's "vacation" pages (config_flow.py) or, for the dashboard card,
@@ -198,6 +211,11 @@ KNOWN_CONFIG_KEYS = frozenset(
         CONF_ENABLE_WIND_INPUT,
         CONF_ENABLE_WEATHER_LOOKAHEAD,
         CONF_ENABLE_DATA_LOGGING,
+        CONF_HEAT_PUMP_POWER_ENTITY,
+        CONF_BACKUP_HEAT_ENTITY,
+        CONF_PUMP_MODE_ENTITY,
+        CONF_HOT_WATER_STATES,
+        CONF_DEFROST_STATES,
         CONF_VACATION_PLANS,
     }
 )

@@ -87,7 +87,12 @@ from .const import (
     CURVE_LIMIT_NOTIFY_HOURS,
     CURVE_LIMIT_TITLE,
     CONF_COMFORT_MIN_C,
+    CONF_BACKUP_HEAT_ENTITY,
+    CONF_DEFROST_STATES,
     CONF_ENABLE_DATA_LOGGING,
+    CONF_HEAT_PUMP_POWER_ENTITY,
+    CONF_HOT_WATER_STATES,
+    CONF_PUMP_MODE_ENTITY,
     CONF_ENABLE_PRICE_COMPENSATION,
     CONF_ENABLE_SOLAR_INPUT,
     CONF_ENABLE_WIND_INPUT,
@@ -131,6 +136,16 @@ from .const import (
     UPDATE_INTERVAL_MINUTES,
 )
 from .data_logger import async_log_record, log_file_path
+from .heat_pump import (
+    EnergyRate,
+    EventLogThrottle,
+    HeatPumpReading,
+    backup_reading,
+    energy_kwh,
+    is_energy_counter,
+    mode_reading,
+    power_kw,
+)
 from .heuristic import (
     COLD_CAUTION_MID,
     OUTPUT_SANITY_MAX_C,
@@ -429,6 +444,12 @@ class TrueTempCoordinator(DataUpdateCoordinator[HeuristicResult]):
         # in diagnostics so the spread between rooms is visible, not just the
         # aggregate. See docs/plan_multi_indoor_sensor.md §2.6.
         self.indoor_sensor_readings: dict[str, float] = {}
+        # Optional heat pump signals, read and logged only (heat_pump.py,
+        # docs/plan_heat_pump_power.md step 1). Refreshed every cycle and on
+        # each state change of the configured entities.
+        self.heat_pump_reading = HeatPumpReading()
+        self._heat_pump_energy = EnergyRate()
+        self._heat_pump_log_throttle = EventLogThrottle()
         # Whether the learner advanced on the most recent cycle. Recorded in
         # the log so an offline replay can separate decision cycles from bare
         # republishes — see `_build_log_record`.
@@ -608,6 +629,68 @@ class TrueTempCoordinator(DataUpdateCoordinator[HeuristicResult]):
         )
         extra_ids = _entry_value(self.entry, CONF_INDOOR_TEMP_SENSORS_EXTRA, [])
         return [*single_ids, *extra_ids]
+
+    def heat_pump_entity_ids(self) -> list[str]:
+        """The configured heat pump signal entities, watched for the event log."""
+        keys = (CONF_HEAT_PUMP_POWER_ENTITY, CONF_BACKUP_HEAT_ENTITY, CONF_PUMP_MODE_ENTITY)
+        ids = (_entry_value(self.entry, key, None) for key in keys)
+        return list(dict.fromkeys(entity_id for entity_id in ids if entity_id))
+
+    def read_heat_pump(self) -> HeatPumpReading:
+        """Normalise the configured heat pump entities into one reading.
+
+        An energy counter is sampled on every call, changed or not, so its
+        derived rate falls to 0 while the pump rests (see EnergyRate).
+        """
+        now = dt_util.utcnow()
+        power = None
+        backup_active = backup_kw = None
+        mode = None
+        power_id = _entry_value(self.entry, CONF_HEAT_PUMP_POWER_ENTITY, None)
+        if power_id and (state := self.hass.states.get(power_id)) is not None:
+            attributes = dict(state.attributes)
+            if is_energy_counter(attributes):
+                self._heat_pump_energy.add(now, energy_kwh(state.state, attributes))
+                power = self._heat_pump_energy.rate_kw()
+            else:
+                power = power_kw(state.state, attributes)
+        backup_id = _entry_value(self.entry, CONF_BACKUP_HEAT_ENTITY, None)
+        if backup_id and (state := self.hass.states.get(backup_id)) is not None:
+            backup_active, backup_kw = backup_reading(
+                state.domain, state.state, dict(state.attributes)
+            )
+        mode_id = _entry_value(self.entry, CONF_PUMP_MODE_ENTITY, None)
+        if mode_id and (state := self.hass.states.get(mode_id)) is not None:
+            mode = mode_reading(
+                state.state,
+                _entry_value(self.entry, CONF_HOT_WATER_STATES, []) or [],
+                _entry_value(self.entry, CONF_DEFROST_STATES, []) or [],
+            )
+        self.heat_pump_reading = HeatPumpReading(power, backup_active, backup_kw, mode)
+        return self.heat_pump_reading
+
+    async def async_heat_pump_changed(self) -> None:
+        """A heat pump entity changed: refresh the reading and log the edge.
+
+        Written to its own `<entry_id>_heat_pump.jsonl` between the 15 minute
+        cycles, because a backup heater stepping in or a hot water run is
+        shorter than a cycle and would otherwise be missed or blurred.
+        """
+        reading = self.read_heat_pump()
+        if not self.data_logging_enabled:
+            return
+        now = dt_util.utcnow()
+        if not self._heat_pump_log_throttle.due(now, reading):
+            return
+        try:
+            await async_log_record(
+                self.hass,
+                f"{self.entry.entry_id}_heat_pump",
+                {"ts": now.isoformat(), "entry_id": self.entry.entry_id,
+                 **reading.as_record()},
+            )
+        except Exception as err:  # noqa: BLE001 - logging never breaks output
+            _LOGGER.warning("Could not log heat pump reading (ignored): %s", err)
 
     @property
     def price_configured(self) -> bool:
@@ -1822,6 +1905,8 @@ class TrueTempCoordinator(DataUpdateCoordinator[HeuristicResult]):
             indoor_readings_by_id,
         ) = self._read_indoor_temp_c()
         self.indoor_sensor_readings = indoor_readings_by_id
+        # Also flushes a power-only change the event log throttle held back.
+        await self.async_heat_pump_changed()
         forecast_read = await self._read_forecast()
         wind_speed_ms = forecast_read.wind_speed_ms
         wind_ok = forecast_read.wind_ok
@@ -2838,6 +2923,8 @@ class TrueTempCoordinator(DataUpdateCoordinator[HeuristicResult]):
             "indoor_ok": result.indoor_data_available,
             "indoor_sensor_readings": self.indoor_sensor_readings,
             "indoor_aggregation_mode": self.indoor_aggregation_mode,
+            # Empty when no heat pump entity is configured or none is usable.
+            "heat_pump": self.heat_pump_reading.as_record(),
             "raw_outdoor_temp_c": result.raw_outdoor_temp_c,
             # What the sensor actually said, which differs from the value
             # above only while the jump guard is holding it.

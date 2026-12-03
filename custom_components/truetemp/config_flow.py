@@ -46,7 +46,9 @@ from .const import (
     DEFAULT_ENABLE_EXCESS_HEAT,
     DEFAULT_EXCESS_HEAT_MARGIN_C,
     CONFIG_ENTRY_VERSION,
+    CONF_BACKUP_HEAT_ENTITY,
     CONF_COMFORT_MIN_C,
+    CONF_DEFROST_STATES,
     CONF_ENABLE_DATA_LOGGING,
     CONF_ENABLE_PRICE_COMPENSATION,
     CONF_ENABLE_SOLAR_INPUT,
@@ -54,7 +56,9 @@ from .const import (
     CONF_ENABLE_WEATHER_LOOKAHEAD,
     CONF_HEAT_CURVE_OFFSET_ENTITY,
     CONF_HEAT_CURVE_OFFSET_INVERT,
+    CONF_HEAT_PUMP_POWER_ENTITY,
     CONF_HEATING_TYPE,
+    CONF_HOT_WATER_STATES,
     CONF_INDOOR_AGGREGATION,
     CONF_INDOOR_CLIMATE_ENTITY,
     CONF_INDOOR_TARGET_TEMPERATURE,
@@ -68,6 +72,7 @@ from .const import (
     CONF_OUTPUT_MODE,
     CONF_OUTPUT_NUMBER_ENTITY,
     CONF_PRICE_SIGNIFICANCE_FLOOR,
+    CONF_PUMP_MODE_ENTITY,
     CONF_VACATION_PLANS,
     CONF_WEATHER_ENTITY,
     DEFAULT_COMFORT_MIN_C,
@@ -88,6 +93,7 @@ from .const import (
     OUTPUT_MODE_INDOOR_CLIMATE,
     OUTPUT_MODES,
 )
+from .heat_pump import mode_state_choices
 from .holiday import HOLIDAY_TARGET_MIN_C
 from .indoor_aggregation import MODE_AVERAGE, MODE_HIGHEST, MODE_LOWEST
 from .lag import DEFAULT_HEATING_TYPE, HEATING_TYPES
@@ -107,6 +113,16 @@ from .vacation import (
 # which re-flattens on submit).
 SECTION_OUTPUT_NUMBER = "output_number_push"
 SECTION_OHMONWIFI = "ohmonwifi_direct"
+# Same idea on the "settings" page: a collapsed group for the fields most
+# installs never touch (extra indoor sensors, heat pump signals).
+SECTION_ADVANCED = "advanced"
+_ADVANCED_KEYS = (
+    CONF_INDOOR_TEMP_SENSORS_EXTRA,
+    CONF_INDOOR_AGGREGATION,
+    CONF_HEAT_PUMP_POWER_ENTITY,
+    CONF_BACKUP_HEAT_ENTITY,
+    CONF_PUMP_MODE_ENTITY,
+)
 
 # Timeout for validating an OhmOnWifi host at options-save time. This happens
 # once, interactively, while the user is watching the form, so it can be a
@@ -174,6 +190,54 @@ async def _async_ohmonwifi_reachable(hass: HomeAssistant, host: str) -> bool:
     except Exception:  # noqa: BLE001 - any failure just means "not reachable"
         return False
     return True
+
+
+def _advanced_settings_schema(current: dict[str, Any]) -> vol.Schema:
+    """The collapsed "advanced" group on the options "settings" page."""
+
+    def _optional_entity(key: str, domains: list[str]) -> dict:
+        # `vol.Any(None, ...)`: HA's frontend submits an explicit null for a
+        # cleared optional entity picker, and a bare EntitySelector only
+        # accepts a string.
+        return {
+            vol.Optional(key, default=current.get(key)): vol.Any(
+                None,
+                selector.EntitySelector(selector.EntitySelectorConfig(domain=domains)),
+            )
+        }
+
+    return vol.Schema(
+        {
+            # Optional, 0-4 more sensors combined with the primary — see
+            # docs/plan_multi_indoor_sensor.md.
+            vol.Optional(
+                CONF_INDOOR_TEMP_SENSORS_EXTRA,
+                default=current.get(CONF_INDOOR_TEMP_SENSORS_EXTRA, []),
+            ): selector.EntitySelector(
+                selector.EntitySelectorConfig(domain="sensor", multiple=True)
+            ),
+            vol.Required(
+                CONF_INDOOR_AGGREGATION,
+                default=current.get(CONF_INDOOR_AGGREGATION, DEFAULT_INDOOR_AGGREGATION),
+            ): selector.SelectSelector(
+                selector.SelectSelectorConfig(
+                    options=[MODE_AVERAGE, MODE_LOWEST, MODE_HIGHEST],
+                    translation_key="indoor_aggregation",
+                    mode=selector.SelectSelectorMode.DROPDOWN,
+                )
+            ),
+            # Heat pump signals: read and logged only (heat_pump.py).
+            **_optional_entity(CONF_HEAT_PUMP_POWER_ENTITY, ["sensor"]),
+            **_optional_entity(
+                CONF_BACKUP_HEAT_ENTITY,
+                ["sensor", "binary_sensor", "switch", "input_boolean"],
+            ),
+            **_optional_entity(
+                CONF_PUMP_MODE_ENTITY,
+                ["sensor", "binary_sensor", "select", "input_select"],
+            ),
+        }
+    )
 
 
 def _user_data_schema(defaults: dict[str, Any] | None = None) -> vol.Schema:
@@ -380,6 +444,10 @@ class TrueTempOptionsFlow(config_entries.OptionsFlow):
 
     # --- Page: the building's own sensors and logging -----------------------
 
+    # Set by `async_step_settings` when a pump mode entity is chosen, then
+    # saved together with the state mapping by `async_step_settings_pump_mode`.
+    _settings_pending: dict[str, Any]
+
     async def async_step_settings(
         self, user_input: dict[str, Any] | None = None
     ) -> config_entries.ConfigFlowResult:
@@ -387,6 +455,18 @@ class TrueTempOptionsFlow(config_entries.OptionsFlow):
         errors: dict[str, str] = {}
 
         if user_input is not None:
+            # Flatten the cosmetic section back into flat keys, as on the
+            # "output_spoof" page.
+            advanced = dict(user_input.pop(SECTION_ADVANCED, {}))
+            for key in _ADVANCED_KEYS:
+                user_input[key] = advanced.get(key)
+            user_input[CONF_INDOOR_TEMP_SENSORS_EXTRA] = (
+                user_input[CONF_INDOOR_TEMP_SENSORS_EXTRA] or []
+            )
+            if user_input[CONF_INDOOR_AGGREGATION] is None:
+                user_input[CONF_INDOOR_AGGREGATION] = current.get(
+                    CONF_INDOOR_AGGREGATION, DEFAULT_INDOOR_AGGREGATION
+                )
             new_indoor = user_input[CONF_INDOOR_TEMP_SENSOR]
             if new_indoor != self.config_entry.unique_id:
                 # OptionsFlow has no async_set_unique_id/_abort_if_unique_id_configured
@@ -400,10 +480,6 @@ class TrueTempOptionsFlow(config_entries.OptionsFlow):
                 )
                 if duplicate:
                     errors["base"] = "already_configured"
-                else:
-                    self.hass.config_entries.async_update_entry(
-                        self.config_entry, unique_id=new_indoor
-                    )
 
             if not errors:
                 error = _indoor_extras_error(
@@ -416,7 +492,14 @@ class TrueTempOptionsFlow(config_entries.OptionsFlow):
                     errors["base"] = error
 
             if not errors:
-                return self._save(user_input)
+                if user_input[CONF_PUMP_MODE_ENTITY]:
+                    self._settings_pending = user_input
+                    return await self.async_step_settings_pump_mode()
+                # No mode entity, so a mapping left from an earlier one would
+                # only be misread if an entity is picked again later.
+                return self._save_settings(
+                    {**user_input, CONF_HOT_WATER_STATES: [], CONF_DEFROST_STATES: []}
+                )
             current = {**current, **user_input}
 
         return self.async_show_form(
@@ -429,29 +512,6 @@ class TrueTempOptionsFlow(config_entries.OptionsFlow):
                         default=current.get(CONF_INDOOR_TEMP_SENSOR),
                     ): selector.EntitySelector(
                         selector.EntitySelectorConfig(domain="sensor")
-                    ),
-                    # Optional, 0-4 more sensors combined with the primary
-                    # above — see docs/plan_multi_indoor_sensor.md. Kept next
-                    # to the primary sensor since both define the same zone's
-                    # identity, rather than on the "sources" page with the
-                    # unrelated sun/wind/price extras.
-                    vol.Optional(
-                        CONF_INDOOR_TEMP_SENSORS_EXTRA,
-                        default=current.get(CONF_INDOOR_TEMP_SENSORS_EXTRA, []),
-                    ): selector.EntitySelector(
-                        selector.EntitySelectorConfig(domain="sensor", multiple=True)
-                    ),
-                    vol.Required(
-                        CONF_INDOOR_AGGREGATION,
-                        default=current.get(
-                            CONF_INDOOR_AGGREGATION, DEFAULT_INDOOR_AGGREGATION
-                        ),
-                    ): selector.SelectSelector(
-                        selector.SelectSelectorConfig(
-                            options=[MODE_AVERAGE, MODE_LOWEST, MODE_HIGHEST],
-                            translation_key="indoor_aggregation",
-                            mode=selector.SelectSelectorMode.DROPDOWN,
-                        )
                     ),
                     vol.Required(
                         CONF_INDOOR_SENSOR_MAX_AGE_HOURS,
@@ -508,6 +568,80 @@ class TrueTempOptionsFlow(config_entries.OptionsFlow):
                             CONF_ENABLE_DATA_LOGGING, DEFAULT_ENABLE_DATA_LOGGING
                         ),
                     ): selector.BooleanSelector(),
+                    vol.Required(SECTION_ADVANCED): section(
+                        _advanced_settings_schema(current), {"collapsed": True}
+                    ),
+                }
+            ),
+        )
+
+    def _save_settings(
+        self, updates: dict[str, Any]
+    ) -> config_entries.ConfigFlowResult:
+        # The zone's identity follows its primary indoor sensor. Changed only
+        # here, at the actual save, so leaving the flow on the follow-up
+        # mapping page changes nothing.
+        new_indoor = updates[CONF_INDOOR_TEMP_SENSOR]
+        if new_indoor != self.config_entry.unique_id:
+            self.hass.config_entries.async_update_entry(
+                self.config_entry, unique_id=new_indoor
+            )
+        return self._save(updates)
+
+    async def async_step_settings_pump_mode(
+        self, user_input: dict[str, Any] | None = None
+    ) -> config_entries.ConfigFlowResult:
+        """Which of the mode entity's states mean hot water or defrost."""
+        pending = self._settings_pending
+        current = self._current()
+
+        if user_input is not None:
+            return self._save_settings(
+                {
+                    **pending,
+                    CONF_HOT_WATER_STATES: list(
+                        user_input.get(CONF_HOT_WATER_STATES) or []
+                    ),
+                    CONF_DEFROST_STATES: list(
+                        user_input.get(CONF_DEFROST_STATES) or []
+                    ),
+                }
+            )
+
+        entity_id = pending[CONF_PUMP_MODE_ENTITY]
+        state = self.hass.states.get(entity_id)
+        choices = mode_state_choices(
+            entity_id.split(".", 1)[0],
+            state.state if state else None,
+            dict(state.attributes) if state else {},
+        )
+        # A different entity than last time makes the old mapping meaningless.
+        same_entity = current.get(CONF_PUMP_MODE_ENTITY) == entity_id
+        saved_hot = list(current.get(CONF_HOT_WATER_STATES) or []) if same_entity else []
+        saved_defrost = (
+            list(current.get(CONF_DEFROST_STATES) or []) if same_entity else []
+        )
+        options = list(dict.fromkeys([*choices, *saved_hot, *saved_defrost]))
+
+        def _picker() -> selector.SelectSelector:
+            # custom_value: a plain sensor has no list of its states, only
+            # the current one, so the rest must be typed.
+            return selector.SelectSelector(
+                selector.SelectSelectorConfig(
+                    options=options,
+                    multiple=True,
+                    custom_value=True,
+                    mode=selector.SelectSelectorMode.DROPDOWN,
+                )
+            )
+
+        return self.async_show_form(
+            step_id="settings_pump_mode",
+            description_placeholders={"entity": entity_id},
+            data_schema=vol.Schema(
+                {
+                    vol.Optional(CONF_HOT_WATER_STATES, default=saved_hot): _picker(),
+                    vol.Optional(CONF_DEFROST_STATES, default=saved_defrost): _picker(),
                 }
             ),
         )

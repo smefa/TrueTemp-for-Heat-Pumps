@@ -32,6 +32,7 @@ def build_record():
         entry=SimpleNamespace(entry_id="zone"),
         _learner_stepped=False, indoor_sensor_readings={"sensor.room": 21.0},
         indoor_aggregation_mode="lowest", outdoor_guard_result=None, is_active=True,
+        heat_pump_reading=SimpleNamespace(as_record=lambda: {}),
         output_mode="heat_curve_offset", vacation_armed=False, vacation_result=None,
         active_plan_id=None, heating_pause=SimpleNamespace(
             learning_frozen=lambda _: False, release_reason=None,
