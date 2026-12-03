@@ -77,25 +77,24 @@
         "data": {
           "indoor_temp_sensor": "Indoor temperature sensor",
           "outdoor_temp_sensor": "Outdoor temperature sensor",
-          "outdoor_sensor_max_age_hours": "Treat outdoor sensor as failed after (hours)",
           "heating_type": "How the heat gets into the room",
           "enable_data_logging": "Keep a detailed local log"
         },
         "data_description": {
           "indoor_temp_sensor": "Pick a sensor in a room you actually live in, away from direct sun and draughts. This is the zone's primary sensor — its identity, and, if you add extra sensors under Advanced, the one member of the average that never drops out. Everything is learned from the combined reading, so a cupboard or a basement will teach it the wrong house.",
           "outdoor_temp_sensor": "A real outdoor sensor if you have one — it is usually more accurate than a weather service estimate.",
-          "outdoor_sensor_max_age_hours": "If the outdoor sensor has not reported for this many hours it is treated as failed, and the OhmOnWifi device falls back to the real external sensor. 0 switches the check off. A sensor that keeps reporting the same value counts as alive; only one that has stopped reporting trips this.",
           "heating_type": "Only used for the first few days. After that, TrueTemp has measured how quickly your house responds and stops relying on this answer.",
           "enable_data_logging": "Writes one line per cycle to a file in your config folder. Nothing leaves your machine. Useful if you ever want to check how well it has been doing."
         },
         "sections": {
           "advanced": {
             "name": "Advanced",
-            "description": "Extra indoor sensors, the indoor sensor timeout and optional heat pump signals. Most homes can leave this alone.",
+            "description": "Extra indoor sensors, the indoor and outdoor sensor timeouts and optional heat pump signals. Most homes can leave this alone.",
             "data": {
               "indoor_temp_sensors_extra": "Extra indoor sensors",
               "indoor_aggregation": "How to combine multiple sensors",
               "indoor_sensor_max_age_hours": "Treat indoor sensor as failed after (hours)",
+              "outdoor_sensor_max_age_hours": "Treat outdoor sensor as failed after (hours)",
               "heat_pump_power_entity": "Heat pump power",
               "backup_heat_entity": "Backup heat",
               "pump_mode_entity": "Heat pump mode"
@@ -104,6 +103,7 @@
               "indoor_temp_sensors_extra": "Optional, up to four more. Combined with the primary indoor sensor using the mode below — useful for a house where one room runs colder than the rest, or to stop a single sensor's glitches from being read as a real temperature change.",
               "indoor_aggregation": "Average takes the mean of every reporting sensor. Lowest heats to the coldest room — the house settles with every other room above target, and the price-saving floor then protects that coldest room instead of the average one. Highest stops heating once the warmest room is comfortable — colder rooms will stay below target, so use it with care. Only matters once you've added extra sensors above.",
               "indoor_sensor_max_age_hours": "If an indoor sensor has not reported for this many hours it is treated as unavailable, so TrueTemp holds its learned offset instead of trusting a frozen reading. 0 switches the check off. A sensor that keeps reporting the same value counts as alive; only one that has stopped reporting trips this.",
+              "outdoor_sensor_max_age_hours": "If the outdoor sensor has not reported for this many hours it is treated as failed, and the OhmOnWifi device falls back to the real external sensor. 0 switches the check off. A sensor that keeps reporting the same value counts as alive; only one that has stopped reporting trips this.",
               "heat_pump_power_entity": "Optional. A power sensor in W or kW, or an energy meter in kWh (the power is worked out from it). Only logged for now, to learn how your pump behaves; it does not change the heating yet.",
               "backup_heat_entity": "Optional. Anything that shows when the electric backup or immersion heater runs: an on/off sensor or switch, or a number such as kW, step or percent where above 0 means on. Only logged for now.",
               "pump_mode_entity": "Optional. A sensor that says what the pump is doing, such as a priority or operating mode, or a valve that switches to hot water. On the next page you choose which of its states mean hot water and defrost. Only logged for now."

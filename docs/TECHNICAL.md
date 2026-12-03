@@ -228,6 +228,9 @@ All under **Configure**, all skippable:
 - **Extra indoor sensors** — up to four more (five total), combined with the
   primary using `indoor_aggregation`. In **Settings**, under the collapsed
   **Advanced** group. See [Multiple indoor sensors](#multiple-indoor-sensors).
+- **Sensor timeouts** — how many hours without a report before the indoor
+  sensor (default 4) or the outdoor sensor (default 0, off) counts as failed.
+  Also under **Settings → Advanced**.
 - **Heat pump signals** — power, backup heat and pump mode, also under
   **Settings → Advanced**. Read and logged only for now. See
   [Heat pump signals](#heat-pump-signals).
