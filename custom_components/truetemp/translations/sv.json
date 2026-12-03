@@ -267,9 +267,6 @@
       "indoor_climate_target_temperature": {
         "name": "Inomhusklimatets måltemperatur"
       },
-      "offset_forecast": {
-        "name": "Prognos för utomhusoffset"
-      },
       "learned_offset": {
         "name": "Inlärd offset"
       },

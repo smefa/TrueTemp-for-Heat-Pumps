@@ -33,10 +33,6 @@ it costs no registry entry and no recorder row of its own.
                                       it should be stable and season-shaped,
                                       and misbehaviour shows up here first. The
                                       full per-band table is in `bands`.
-    offset_forecast                   compensated minus raw outdoor, hour by
-                                      hour for the next 48 h, in the
-                                      `forecast` attribute — for planners
-                                      such as EMHASS. See `shift_forecast.py`.
     status                            health, plus everything about the learner
                                       and the lag estimator in attributes —
                                       including the full per-term breakdown
@@ -49,7 +45,6 @@ it costs no registry entry and no recorder row of its own.
 from __future__ import annotations
 
 from dataclasses import asdict
-from datetime import timedelta
 import time
 
 from homeassistant.components.sensor import (
@@ -139,7 +134,6 @@ async def async_setup_entry(
         [
             *mode_entities,
             LearnedOffsetSensor(coordinator, entry),
-            OffsetForecastSensor(coordinator, entry),
             StatusSensor(coordinator, entry),
             VacationStatusSensor(coordinator, entry),
         ]
@@ -184,6 +178,12 @@ class CompensatedOutdoorTempSensor(TrueTempEntity, SensorEntity):
 
     Reports unavailable only in OUTPUT_MODE_INDOOR_CLIMATE, where neither the
     outdoor spoof nor the offset path is in use.
+
+    `offset_forecast` holds the next 48 hours of `compensated - raw`, hourly,
+    for planners such as EMHASS that add it to their own weather forecast
+    (see shift_forecast.py). Price counts until `offset_price_until`. HA
+    converts the state to the displayed unit but never attributes, so the
+    offsets are converted here to match: a difference, so x1.8 and no +32.
     """
 
     _attr_translation_key = "compensated_outdoor_temperature"
@@ -191,6 +191,10 @@ class CompensatedOutdoorTempSensor(TrueTempEntity, SensorEntity):
     _attr_device_class = SensorDeviceClass.TEMPERATURE
     _attr_native_unit_of_measurement = UnitOfTemperature.CELSIUS
     _attr_state_class = SensorStateClass.MEASUREMENT
+    # Recomputed every hour: read it live, don't record it.
+    _unrecorded_attributes = frozenset(
+        {"offset_forecast", "offset_price_until", "offset_forecast_updated_at"}
+    )
 
     def __init__(
         self,
@@ -215,6 +219,28 @@ class CompensatedOutdoorTempSensor(TrueTempEntity, SensorEntity):
         if not self.coordinator.is_active:
             return result.raw_outdoor_temp_c
         return result.compensated_outdoor_temp_c
+
+    @property
+    def extra_state_attributes(self) -> dict:
+        coordinator = self.coordinator
+        scale = 1.8 if self.unit_of_measurement == UnitOfTemperature.FAHRENHEIT else 1.0
+        price_until = coordinator.offset_forecast_price_until
+        updated_at = coordinator.offset_forecast_updated_at
+        return {
+            "offset_forecast": [
+                {
+                    "datetime": dt_util.as_local(start).isoformat(),
+                    "offset": round(offset * scale, 1) + 0.0,
+                }
+                for start, offset in coordinator.offset_forecast
+            ],
+            "offset_price_until": (
+                None if price_until is None else price_until.isoformat()
+            ),
+            "offset_forecast_updated_at": (
+                None if updated_at is None else updated_at.isoformat()
+            ),
+        }
 
 
 class HeatPumpOffsetSensor(TrueTempEntity, SensorEntity):
@@ -422,56 +448,6 @@ class LearnedOffsetSensor(TrueTempEntity, SensorEntity):
                 "baseline_samples": baseline_bins[index].samples,
             }
             for index, b in enumerate(state.bins)
-        }
-
-
-class OffsetForecastSensor(TrueTempEntity, SensorEntity):
-    """Hourly forecast of the outdoor offset TrueTemp will publish.
-
-    The offset is compensated minus raw outdoor temperature: add it to a
-    weather forecast to get what the heat pump will be told. Built for
-    external planners such as EMHASS. State is this hour's offset; the
-    `forecast` attribute holds 48 hourly entries. Price counts until
-    `price_until`, everything else for the full 48 h. See shift_forecast.py.
-    """
-
-    _attr_translation_key = "offset_forecast"
-    # No temperature device class: this is a difference, and HA would convert
-    # it to °F as if it were an absolute reading (+2 °C -> 35.6 °F), out of
-    # step with the °C offsets in the attribute.
-    _attr_native_unit_of_measurement = UnitOfTemperature.CELSIUS
-    _attr_suggested_display_precision = 1
-    # 48 entries recomputed every hour: read it live, the state is the history.
-    _unrecorded_attributes = frozenset({"forecast"})
-
-    def __init__(
-        self,
-        coordinator: TrueTempCoordinator,
-        entry: TrueTempConfigEntry,
-    ) -> None:
-        super().__init__(coordinator, entry)
-        self._attr_unique_id = f"{entry.entry_id}_offset_forecast"
-
-    @property
-    def native_value(self) -> float | None:
-        now = dt_util.utcnow()
-        for start, offset in self.coordinator.offset_forecast:
-            if start <= now < start + timedelta(hours=1):
-                return offset
-        return None
-
-    @property
-    def extra_state_attributes(self) -> dict:
-        coordinator = self.coordinator
-        price_until = coordinator.offset_forecast_price_until
-        updated_at = coordinator.offset_forecast_updated_at
-        return {
-            "forecast": [
-                {"datetime": dt_util.as_local(start).isoformat(), "offset": offset}
-                for start, offset in coordinator.offset_forecast
-            ],
-            "price_until": None if price_until is None else price_until.isoformat(),
-            "updated_at": None if updated_at is None else updated_at.isoformat(),
         }
 
 

@@ -2171,6 +2171,11 @@ class TrueTempCoordinator(DataUpdateCoordinator[HeuristicResult]):
         vacation plans, compensation toggled). A result computed without the
         weather forecast is published but not cached, so it is retried next
         cycle. Never fails the update cycle."""
+        if self.output_mode == OUTPUT_MODE_INDOOR_CLIMATE:
+            # No forecast there: how far a room-thermostat setpoint moves the
+            # pump depends on its room-sensor influence, which is unknown, so
+            # an outdoor-equivalent forecast would not describe the pump.
+            return
         now = dt_util.now()
         hour_start = now.replace(minute=0, second=0, microsecond=0)
         price_entries = self._read_price_entries()

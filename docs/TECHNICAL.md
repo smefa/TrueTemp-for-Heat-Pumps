@@ -686,16 +686,15 @@ plan (if any) is in — and its attributes carry the whole plan list plus
 
 ## Entities
 
-Ten per zone, plus the vacation-plan entities above.
+Nine per zone, plus the vacation-plan entities above.
 
 | Entity | What it is |
 | --- | --- |
 | `climate.<name>` | The thermostat: target, on/off, price saving preset |
-| `sensor.<name>_compensated_outdoor_temperature` | The output when set to outdoor-sensor spoofing. Unavailable if you've picked one of the other two output modes instead |
+| `sensor.<name>_compensated_outdoor_temperature` | The output when set to outdoor-sensor spoofing. Unavailable if you've picked one of the other two output modes instead. Carries the 48 h offset forecast, see [Offset forecast for planners](#offset-forecast-for-planners) |
 | `sensor.<name>_heat_pump_offset` | The output when set to write the pump's own heat-curve-offset input. Only created in that mode — removed automatically when the mode changes |
 | `sensor.<name>_indoor_climate_target_temperature` | The target temperature pushed to a room-sensor `climate` entity when set to indoor-climate output mode. Only created in that mode — removed automatically when the mode changes |
 | `sensor.<name>_learned_offset` | What your house has taught it. **The one to graph** |
-| `sensor.<name>_offset_forecast` | The offset TrueTemp expects to add to the outdoor temperature over the next 48 hours, hour by hour, for planners such as EMHASS. See [Offset forecast for planners](#offset-forecast-for-planners) |
 | `sensor.<name>_status` | `ok` / `degraded` / `error`, plus everything about learning and the full output breakdown (every term and a plain-language reason) in attributes |
 | `switch.<name>_compensation_active` | Master on/off |
 | `select.<name>_price_saving` | Comfort first / Balanced / Savings first |
@@ -882,35 +881,41 @@ unchanging forecast during offline investigation. Data logging remains opt-in.
 
 ### Offset forecast for planners
 
-`sensor.<name>_offset_forecast` tells an energy planner (EMHASS, for example)
-what TrueTemp will do to the outdoor temperature ahead of time. Its state is
-this hour's offset; the `forecast` attribute holds the next 48 hours:
+`sensor.<name>_compensated_outdoor_temperature` tells an energy planner (EMHASS,
+for example) what TrueTemp will do to the outdoor temperature ahead of time.
+The `offset_forecast` attribute holds the next 48 hours:
 
 ```yaml
-forecast:
+offset_forecast:
   - datetime: "2026-12-03T17:00:00+01:00"
     offset: 1.2
   - datetime: "2026-12-03T18:00:00+01:00"
     offset: 2.5
-price_until: "2026-12-04T23:00:00+00:00"
-updated_at: "2026-12-03T16:00:12+00:00"
+offset_price_until: "2026-12-04T23:00:00+00:00"
+offset_forecast_updated_at: "2026-12-03T16:00:12+00:00"
 ```
 
-The offset is compensated outdoor minus real outdoor, in °C. A planner that
-models heat demand from the weather forecast adds it to its forecast outdoor
+The offset is compensated outdoor minus real outdoor. A planner that models
+heat demand from the weather forecast adds it to its forecast outdoor
 temperature for that hour: positive means TrueTemp makes the pump think it is
 warmer (less heat, for example a price brake or vacation setback), negative
-means more heat (pre-charge before a price peak, or a cold wind).
+means more heat (pre-charge before a price peak, or a cold wind). It is in the
+sensor's displayed unit, so on a °F system it is in °F degrees (×1.8).
 
 It includes the learned offset at each hour's forecast temperature, wind, sun,
 pre-ramps and vacation plans for the full 48 hours. Price braking and
-pre-charge are included only up to `price_until`, the end of the last published
-price; after that the price share is zero. It is recalculated every hour and
-whenever prices, the target, compensation or a vacation plan change.
+pre-charge are included only up to `offset_price_until`, the end of the last
+published price; after that the price share is zero. It is recalculated every
+hour and whenever prices, settings, compensation or a vacation plan change.
 
 It is a forecast, not a promise. It assumes the house sits on target, so it
 leaves out catch-up after a manual change, vacation recovery boost, excess heat
 and heating pauses. It is all zeros while compensation is off.
+
+There is no forecast in indoor-climate output mode: how far a room-thermostat
+setpoint moves the pump depends on the pump's room-sensor influence, which
+TrueTemp does not know, so an outdoor-equivalent forecast would not describe
+what the pump does.
 
 ### Dashboard card
 

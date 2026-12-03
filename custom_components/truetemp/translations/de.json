@@ -267,9 +267,6 @@
       "indoor_climate_target_temperature": {
         "name": "Zieltemperatur der Klima-Entität"
       },
-      "offset_forecast": {
-        "name": "Prognose Außentemperatur-Offset"
-      },
       "learned_offset": {
         "name": "Gelernter Offset"
       },
