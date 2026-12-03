@@ -228,6 +228,16 @@ def _advanced_settings_schema(current: dict[str, Any]) -> vol.Schema:
                     mode=selector.SelectSelectorMode.DROPDOWN,
                 )
             ),
+            # Heat pump signals: read and logged only (heat_pump.py).
+            **_optional_entity(CONF_HEAT_PUMP_POWER_ENTITY, ["sensor"]),
+            **_optional_entity(
+                CONF_BACKUP_HEAT_ENTITY,
+                ["sensor", "binary_sensor", "switch", "input_boolean"],
+            ),
+            **_optional_entity(
+                CONF_PUMP_MODE_ENTITY,
+                ["sensor", "binary_sensor", "select", "input_select"],
+            ),
             vol.Required(
                 CONF_INDOOR_SENSOR_MAX_AGE_HOURS,
                 default=current.get(
@@ -257,16 +267,6 @@ def _advanced_settings_schema(current: dict[str, Any]) -> vol.Schema:
                     unit_of_measurement="h",
                     mode="box",
                 )
-            ),
-            # Heat pump signals: read and logged only (heat_pump.py).
-            **_optional_entity(CONF_HEAT_PUMP_POWER_ENTITY, ["sensor"]),
-            **_optional_entity(
-                CONF_BACKUP_HEAT_ENTITY,
-                ["sensor", "binary_sensor", "switch", "input_boolean"],
-            ),
-            **_optional_entity(
-                CONF_PUMP_MODE_ENTITY,
-                ["sensor", "binary_sensor", "select", "input_select"],
             ),
         }
     )

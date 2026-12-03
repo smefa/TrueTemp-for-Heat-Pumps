@@ -89,7 +89,7 @@
         "sections": {
           "advanced": {
             "name": "Avancerat",
-            "description": "Extra inomhusgivare, tidsgränser för inomhus- och utomhusgivaren och valfria signaler från värmepumpen. De flesta hem kan lämna detta orört.",
+            "description": "Extra inomhusgivare, valfria signaler från värmepumpen och tidsgränser för inomhus- och utomhusgivaren. De flesta hem kan lämna detta orört.",
             "data": {
               "indoor_temp_sensors_extra": "Extra inomhusgivare",
               "indoor_aggregation": "Hur flera givare kombineras",

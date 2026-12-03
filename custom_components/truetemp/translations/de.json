@@ -89,7 +89,7 @@
         "sections": {
           "advanced": {
             "name": "Erweitert",
-            "description": "Zusätzliche Innensensoren, Ausfallzeiten von Innen- und Außensensor und optionale Signale der Wärmepumpe. Die meisten Haushalte können dies unverändert lassen.",
+            "description": "Zusätzliche Innensensoren, optionale Signale der Wärmepumpe und Ausfallzeiten von Innen- und Außensensor. Die meisten Haushalte können dies unverändert lassen.",
             "data": {
               "indoor_temp_sensors_extra": "Zusätzliche Innensensoren",
               "indoor_aggregation": "Wie mehrere Sensoren kombiniert werden",

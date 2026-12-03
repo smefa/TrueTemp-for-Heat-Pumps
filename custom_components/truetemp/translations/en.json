@@ -89,7 +89,7 @@
         "sections": {
           "advanced": {
             "name": "Advanced",
-            "description": "Extra indoor sensors, the indoor and outdoor sensor timeouts and optional heat pump signals. Most homes can leave this alone.",
+            "description": "Extra indoor sensors, optional heat pump signals and the indoor and outdoor sensor timeouts. Most homes can leave this alone.",
             "data": {
               "indoor_temp_sensors_extra": "Extra indoor sensors",
               "indoor_aggregation": "How to combine multiple sensors",
