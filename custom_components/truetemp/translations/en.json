@@ -106,15 +106,16 @@
               "outdoor_sensor_max_age_hours": "If the outdoor sensor has not reported for this many hours it is treated as failed, and the OhmOnWifi device falls back to the real external sensor. 0 switches the check off. A sensor that keeps reporting the same value counts as alive; only one that has stopped reporting trips this.",
               "heat_pump_power_entity": "Optional. A power sensor in W or kW, or an energy meter in kWh (the power is worked out from it). Only logged for now, to learn how your pump behaves; it does not change the heating yet.",
               "backup_heat_entity": "Optional. Anything that shows when the electric backup or immersion heater runs: an on/off sensor or switch, or a number such as kW, step or percent where above 0 means on. Only logged for now.",
-              "pump_mode_entity": "Optional. A sensor that says what the pump is doing, such as a priority or operating mode, or a valve that switches to hot water. On the next page you choose which of its states mean hot water and defrost. Only logged for now."
+              "pump_mode_entity": "Optional. A sensor that says what the pump is doing, such as a priority or operating mode, or a valve that switches to hot water. On the next page you choose which of its states mean heating the house, hot water and defrost. Only logged for now."
             }
           }
         }
       },
       "settings_pump_mode": {
         "title": "Heat pump mode",
-        "description": "Choose which states of {entity} mean the pump is making hot water or defrosting. Every other state counts as normal heating. If a state is missing from the list, type it exactly as Home Assistant shows it.",
+        "description": "Choose which states of {entity} mean the pump is heating the house, making hot water or defrosting. Every other state is logged as \"other\" (for example off, pool or cooling). Leave heating empty if the entity only shows hot water or defrost. If a state is missing from the list, type it exactly as Home Assistant shows it.",
         "data": {
+          "heating_states": "States that mean heating the house",
           "hot_water_states": "States that mean hot water",
           "defrost_states": "States that mean defrost"
         }

@@ -106,15 +106,16 @@
               "outdoor_sensor_max_age_hours": "Om utomhusgivaren inte har rapporterat på så här många timmar betraktas den som felaktig, och OhmOnWifi-enheten går tillbaka till den riktiga externa givaren. 0 stänger av kontrollen. En givare som fortsätter rapportera samma värde räknas som levande; bara en som slutat rapportera utlöser detta.",
               "heat_pump_power_entity": "Valfritt. En effektgivare i W eller kW, eller en energimätare i kWh (effekten räknas fram ur den). Loggas bara än så länge, för att lära sig hur din pump beter sig; den ändrar inte värmen ännu.",
               "backup_heat_entity": "Valfritt. Något som visar när elpatronen eller tillsatsvärmen går: en på/av-givare eller brytare, eller ett tal som kW, steg eller procent där över 0 betyder på. Loggas bara än så länge.",
-              "pump_mode_entity": "Valfritt. En givare som säger vad pumpen gör, till exempel prioritet eller driftläge, eller en ventil som växlar till varmvatten. På nästa sida väljer du vilka av dess lägen som betyder varmvatten och avfrostning. Loggas bara än så länge."
+              "pump_mode_entity": "Valfritt. En givare som säger vad pumpen gör, till exempel prioritet eller driftläge, eller en ventil som växlar till varmvatten. På nästa sida väljer du vilka av dess lägen som betyder uppvärmning av huset, varmvatten och avfrostning. Loggas bara än så länge."
             }
           }
         }
       },
       "settings_pump_mode": {
         "title": "Värmepumpens läge",
-        "description": "Välj vilka lägen hos {entity} som betyder att pumpen gör varmvatten eller avfrostar. Alla andra lägen räknas som vanlig uppvärmning. Saknas ett läge i listan, skriv det exakt som Home Assistant visar det.",
+        "description": "Välj vilka lägen hos {entity} som betyder att pumpen värmer huset, gör varmvatten eller avfrostar. Alla andra lägen loggas som \"övrigt\" (till exempel av, pool eller kyla). Lämna uppvärmning tom om entiteten bara visar varmvatten eller avfrostning. Saknas ett läge i listan, skriv det exakt som Home Assistant visar det.",
         "data": {
+          "heating_states": "Lägen som betyder uppvärmning av huset",
           "hot_water_states": "Lägen som betyder varmvatten",
           "defrost_states": "Lägen som betyder avfrostning"
         }

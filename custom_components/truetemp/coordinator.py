@@ -91,6 +91,7 @@ from .const import (
     CONF_DEFROST_STATES,
     CONF_ENABLE_DATA_LOGGING,
     CONF_HEAT_PUMP_POWER_ENTITY,
+    CONF_HEATING_STATES,
     CONF_HOT_WATER_STATES,
     CONF_PUMP_MODE_ENTITY,
     CONF_ENABLE_PRICE_COMPENSATION,
@@ -666,6 +667,7 @@ class TrueTempCoordinator(DataUpdateCoordinator[HeuristicResult]):
                 state.state,
                 _entry_value(self.entry, CONF_HOT_WATER_STATES, []) or [],
                 _entry_value(self.entry, CONF_DEFROST_STATES, []) or [],
+                _entry_value(self.entry, CONF_HEATING_STATES, []) or [],
             )
         self.heat_pump_reading = HeatPumpReading(power, backup_active, backup_kw, mode)
         return self.heat_pump_reading

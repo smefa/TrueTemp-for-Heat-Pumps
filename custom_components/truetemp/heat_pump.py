@@ -10,8 +10,10 @@ for kinds of signal rather than vendor entities:
 - power: a W/kW sensor, or a Wh/kWh/MWh counter whose rate is derived.
 - backup heat: on/off, or any number where >0 means on (kW and W are also
   converted to kW; %, steps and unitless numbers only say on/off).
-- pump mode: any entity whose states the user maps to "hot water" or
-  "defrost"; every other usable state is "other".
+- pump mode: any entity whose states the user maps to "heating" (the
+  house), "hot water" or "defrost"; every other usable state is "other".
+  With "heating" mapped, "other" means the pump is not heating the house
+  (off, pool, cooling, ...); without it, "other" may include heating.
 
 Pure, no Home Assistant import: the coordinator passes plain state strings and
 attributes in, so this is unit-testable without HA, like learner.py.
@@ -25,11 +27,15 @@ from datetime import datetime, timedelta
 
 MODE_HOT_WATER = "hot_water"
 MODE_DEFROST = "defrost"
+MODE_HEATING = "heating"
 MODE_OTHER = "other"
 
 _UNUSABLE = frozenset({"unavailable", "unknown", "none", ""})
 _ON = frozenset({"on", "true", "yes", "open", "running", "active"})
-_OFF = frozenset({"off", "false", "no", "closed", "stopped", "inactive", "idle"})
+# "blocked": Nibe's addition heat state when it is not allowed to run.
+_OFF = frozenset(
+    {"off", "false", "no", "closed", "stopped", "inactive", "idle", "blocked"}
+)
 
 _POWER_TO_KW = {"w": 0.001, "kw": 1.0, "mw": 1000.0}
 _ENERGY_TO_KWH = {"wh": 0.001, "kwh": 1.0, "mwh": 1000.0}
@@ -189,8 +195,13 @@ def mode_reading(
     state: str | None,
     hot_water_states: list[str] | tuple[str, ...],
     defrost_states: list[str] | tuple[str, ...],
+    heating_states: list[str] | tuple[str, ...] = (),
 ) -> str | None:
-    """Map the mode entity's state using the user's choices. Case-insensitive."""
+    """Map the mode entity's state using the user's choices. Case-insensitive.
+
+    A state picked in more than one list takes the first match of hot water,
+    defrost, heating.
+    """
     if state is None or state.strip().lower() in _UNUSABLE:
         return None
     lowered = state.strip().lower()
@@ -198,6 +209,8 @@ def mode_reading(
         return MODE_HOT_WATER
     if lowered in {s.strip().lower() for s in defrost_states}:
         return MODE_DEFROST
+    if lowered in {s.strip().lower() for s in heating_states}:
+        return MODE_HEATING
     return MODE_OTHER
 
 

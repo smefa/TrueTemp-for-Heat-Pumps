@@ -267,15 +267,19 @@ of signal rather than one vendor's entities:
   average rate over the last 5–15 minutes. A sensor with no unit is ignored
   rather than guessed, since W and kW differ by 1000×.
 - **Backup heat** (`backup_heat_entity`) — on/off (binary sensor, switch, or a
-  state like `on`, `active`, `idle`), or a number where above 0 means on. A
+  state like `on`, `active`, `idle`, `blocked`), or a number where above 0
+  means on. A
   kW or W value is also kept as backup power; a percentage or step only says
   on/off.
 - **Heat pump mode** (`pump_mode_entity`) — any entity whose states say what
   the pump is doing: a priority or operating mode, or a valve that switches
-  to hot water. After saving, a second page asks which of its states mean hot
-  water (`hot_water_states`) and which mean defrost (`defrost_states`). It
-  lists the entity's own options when it has them; otherwise type the state
-  exactly as Home Assistant shows it. Any other state is `other`.
+  to hot water. After saving, a second page asks which of its states mean
+  heating the house (`heating_states`), hot water (`hot_water_states`) and
+  defrost (`defrost_states`). It lists the entity's own options when it has
+  them; otherwise type the state exactly as Home Assistant shows it. Any other
+  state is `other`; with heating mapped, that means the pump is not heating
+  the house (off, pool, cooling, ...). Leave heating empty for an entity that
+  only shows hot water or defrost, such as a valve.
 
 The normalised reading appears on `sensor.<name>_status` as
 `heat_pump_power_kw`, `heat_pump_backup_active`, `heat_pump_backup_kw` and
@@ -890,7 +894,7 @@ Indoor is the exception with more than one issue key — see
 | `heat_pump_power_kw` | Power in kW, from a power sensor or the rate of an energy counter. |
 | `heat_pump_backup_active` | Whether backup heat is running. |
 | `heat_pump_backup_kw` | Backup heat power, only when that entity reports kW or W. |
-| `heat_pump_mode` | `hot_water`, `defrost` or `other`, from your state mapping. |
+| `heat_pump_mode` | `heating`, `hot_water`, `defrost` or `other`, from your state mapping. |
 
 **Plumbing**
 

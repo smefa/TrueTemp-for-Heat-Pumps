@@ -58,6 +58,7 @@ from .const import (
     CONF_HEAT_CURVE_OFFSET_INVERT,
     CONF_HEAT_PUMP_POWER_ENTITY,
     CONF_HEATING_TYPE,
+    CONF_HEATING_STATES,
     CONF_HOT_WATER_STATES,
     CONF_INDOOR_AGGREGATION,
     CONF_INDOOR_CLIMATE_ENTITY,
@@ -541,7 +542,12 @@ class TrueTempOptionsFlow(config_entries.OptionsFlow):
                 # No mode entity, so a mapping left from an earlier one would
                 # only be misread if an entity is picked again later.
                 return self._save_settings(
-                    {**user_input, CONF_HOT_WATER_STATES: [], CONF_DEFROST_STATES: []}
+                    {
+                        **user_input,
+                        CONF_HEATING_STATES: [],
+                        CONF_HOT_WATER_STATES: [],
+                        CONF_DEFROST_STATES: [],
+                    }
                 )
             current = {**current, **user_input}
 
@@ -604,7 +610,7 @@ class TrueTempOptionsFlow(config_entries.OptionsFlow):
     async def async_step_settings_pump_mode(
         self, user_input: dict[str, Any] | None = None
     ) -> config_entries.ConfigFlowResult:
-        """Which of the mode entity's states mean hot water or defrost."""
+        """Which of the mode entity's states mean heating, hot water or defrost."""
         pending = self._settings_pending
         current = self._current()
 
@@ -612,6 +618,9 @@ class TrueTempOptionsFlow(config_entries.OptionsFlow):
             return self._save_settings(
                 {
                     **pending,
+                    CONF_HEATING_STATES: list(
+                        user_input.get(CONF_HEATING_STATES) or []
+                    ),
                     CONF_HOT_WATER_STATES: list(
                         user_input.get(CONF_HOT_WATER_STATES) or []
                     ),
@@ -630,11 +639,16 @@ class TrueTempOptionsFlow(config_entries.OptionsFlow):
         )
         # A different entity than last time makes the old mapping meaningless.
         same_entity = current.get(CONF_PUMP_MODE_ENTITY) == entity_id
-        saved_hot = list(current.get(CONF_HOT_WATER_STATES) or []) if same_entity else []
-        saved_defrost = (
-            list(current.get(CONF_DEFROST_STATES) or []) if same_entity else []
+
+        def _saved(key: str) -> list[str]:
+            return list(current.get(key) or []) if same_entity else []
+
+        saved_heating = _saved(CONF_HEATING_STATES)
+        saved_hot = _saved(CONF_HOT_WATER_STATES)
+        saved_defrost = _saved(CONF_DEFROST_STATES)
+        options = list(
+            dict.fromkeys([*choices, *saved_heating, *saved_hot, *saved_defrost])
         )
-        options = list(dict.fromkeys([*choices, *saved_hot, *saved_defrost]))
 
         def _picker() -> selector.SelectSelector:
             # custom_value: a plain sensor has no list of its states, only
@@ -653,6 +667,7 @@ class TrueTempOptionsFlow(config_entries.OptionsFlow):
             description_placeholders={"entity": entity_id},
             data_schema=vol.Schema(
                 {
+                    vol.Optional(CONF_HEATING_STATES, default=saved_heating): _picker(),
                     vol.Optional(CONF_HOT_WATER_STATES, default=saved_hot): _picker(),
                     vol.Optional(CONF_DEFROST_STATES, default=saved_defrost): _picker(),
                 }

@@ -155,8 +155,9 @@ CONF_HEAT_PUMP_POWER_ENTITY = "heat_pump_power_entity"
 # On/off, or any number where >0 means backup/auxiliary heat is running.
 CONF_BACKUP_HEAT_ENTITY = "backup_heat_entity"
 # Any entity whose states say what the pump is doing; the user maps which of
-# them mean hot water and defrost (the two lists below).
+# them mean heating the house, hot water and defrost (the lists below).
 CONF_PUMP_MODE_ENTITY = "pump_mode_entity"
+CONF_HEATING_STATES = "heating_states"
 CONF_HOT_WATER_STATES = "hot_water_states"
 CONF_DEFROST_STATES = "defrost_states"
 
@@ -214,6 +215,7 @@ KNOWN_CONFIG_KEYS = frozenset(
         CONF_HEAT_PUMP_POWER_ENTITY,
         CONF_BACKUP_HEAT_ENTITY,
         CONF_PUMP_MODE_ENTITY,
+        CONF_HEATING_STATES,
         CONF_HOT_WATER_STATES,
         CONF_DEFROST_STATES,
         CONF_VACATION_PLANS,

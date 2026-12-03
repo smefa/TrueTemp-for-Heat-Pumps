@@ -106,15 +106,16 @@
               "outdoor_sensor_max_age_hours": "Hat der Außensensor so viele Stunden nichts gemeldet, gilt er als ausgefallen, und das OhmOnWifi-Gerät schaltet auf den echten externen Sensor zurück. 0 schaltet die Prüfung aus. Ein Sensor, der weiter denselben Wert meldet, gilt als aktiv; nur ein Sensor, der nicht mehr meldet, löst dies aus.",
               "heat_pump_power_entity": "Optional. Ein Leistungssensor in W oder kW oder ein Energiezähler in kWh (die Leistung wird daraus berechnet). Wird vorerst nur protokolliert, um das Verhalten deiner Pumpe kennenzulernen; die Heizung ändert sich dadurch noch nicht.",
               "backup_heat_entity": "Optional. Alles, was zeigt, wann der elektrische Heizstab oder die Zusatzheizung läuft: ein Ein/Aus-Sensor oder Schalter oder eine Zahl wie kW, Stufe oder Prozent, bei der über 0 Ein bedeutet. Wird vorerst nur protokolliert.",
-              "pump_mode_entity": "Optional. Ein Sensor, der anzeigt, was die Pumpe gerade tut, etwa Priorität oder Betriebsart, oder ein Ventil, das auf Warmwasser umschaltet. Auf der nächsten Seite wählst du, welche seiner Zustände Warmwasser und Abtauen bedeuten. Wird vorerst nur protokolliert."
+              "pump_mode_entity": "Optional. Ein Sensor, der anzeigt, was die Pumpe gerade tut, etwa Priorität oder Betriebsart, oder ein Ventil, das auf Warmwasser umschaltet. Auf der nächsten Seite wählst du, welche seiner Zustände Heizen des Hauses, Warmwasser und Abtauen bedeuten. Wird vorerst nur protokolliert."
             }
           }
         }
       },
       "settings_pump_mode": {
         "title": "Betriebsart der Wärmepumpe",
-        "description": "Wähle, welche Zustände von {entity} bedeuten, dass die Pumpe Warmwasser bereitet oder abtaut. Alle anderen Zustände gelten als normales Heizen. Fehlt ein Zustand in der Liste, gib ihn genau so ein, wie Home Assistant ihn anzeigt.",
+        "description": "Wähle, welche Zustände von {entity} bedeuten, dass die Pumpe das Haus heizt, Warmwasser bereitet oder abtaut. Alle anderen Zustände werden als \"Sonstiges\" protokolliert (zum Beispiel Aus, Pool oder Kühlen). Lass Heizen leer, wenn die Entität nur Warmwasser oder Abtauen anzeigt. Fehlt ein Zustand in der Liste, gib ihn genau so ein, wie Home Assistant ihn anzeigt.",
         "data": {
+          "heating_states": "Zustände für Heizen des Hauses",
           "hot_water_states": "Zustände für Warmwasser",
           "defrost_states": "Zustände für Abtauen"
         }

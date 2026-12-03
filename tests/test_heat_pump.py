@@ -112,7 +112,8 @@ def test_rate_ignores_none_and_out_of_order_samples() -> None:
     ("domain", "state", "expected"),
     [("binary_sensor", "on", True), ("binary_sensor", "off", False),
      ("switch", "on", True), ("input_boolean", "off", False),
-     ("binary_sensor", "weird", None), ("sensor", "Active", True), ("sensor", "idle", False)],
+     ("binary_sensor", "weird", None), ("sensor", "Active", True), ("sensor", "idle", False),
+     ("sensor", "Blocked", False), ("sensor", "Alarm", None)],
 )
 def test_backup_on_off_shapes(domain, state, expected) -> None:
     assert hp.backup_reading(domain, state, {}) == (expected, None)
@@ -149,6 +150,15 @@ def test_mode_maps_user_choices_case_insensitively() -> None:
     assert hp.mode_reading("defrosting", hot, defrost) == hp.MODE_DEFROST
     assert hp.mode_reading("Heating", hot, defrost) == hp.MODE_OTHER
     assert hp.mode_reading("unavailable", hot, defrost) is None
+
+
+def test_mode_heating_states() -> None:  # Nibe priority enum
+    hot, defrost, heating = ["Hot water"], [], ["Heating"]
+    assert hp.mode_reading("heating", hot, defrost, heating) == hp.MODE_HEATING
+    assert hp.mode_reading("Hot water", hot, defrost, heating) == hp.MODE_HOT_WATER
+    assert hp.mode_reading("Pool", hot, defrost, heating) == hp.MODE_OTHER
+    # Picked in two lists: hot water wins.
+    assert hp.mode_reading("Heating", ["Heating"], [], heating) == hp.MODE_HOT_WATER
 
 
 def test_mode_on_off_valve() -> None:  # IVT switch valve, Panasonic 3-way valve
