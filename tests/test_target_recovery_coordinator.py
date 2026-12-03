@@ -89,6 +89,8 @@ def coordinator():
         CONF_INDOOR_SENSOR_MAX_AGE_HOURS=const.CONF_INDOOR_SENSOR_MAX_AGE_HOURS,
         CONF_OUTDOOR_TEMP_SENSOR=const.CONF_OUTDOOR_TEMP_SENSOR,
         CONF_OUTDOOR_SENSOR_MAX_AGE_HOURS=const.CONF_OUTDOOR_SENSOR_MAX_AGE_HOURS,
+        DEFAULT_INDOOR_SENSOR_MAX_AGE_HOURS=const.DEFAULT_INDOOR_SENSOR_MAX_AGE_HOURS,
+        DEFAULT_OUTDOOR_SENSOR_MAX_AGE_HOURS=const.DEFAULT_OUTDOOR_SENSOR_MAX_AGE_HOURS,
         CONF_EXCESS_HEAT_MARGIN_C=const.CONF_EXCESS_HEAT_MARGIN_C,
         DEFAULT_EXCESS_HEAT_MARGIN_C=const.DEFAULT_EXCESS_HEAT_MARGIN_C,
         OUTPUT_MODE_OUTDOOR_SPOOF=const.OUTPUT_MODE_OUTDOOR_SPOOF,
@@ -220,7 +222,7 @@ def test_sensor_freshness_releases_pause_even_if_general_age_check_is_off(coordi
         clock[0] += 900
     assert instance.excess_heat_state.source == "fireplace"
     instance.hass.states.get = lambda _: SimpleNamespace(
-        last_updated=datetime.now(timezone.utc) - timedelta(hours=5),
+        last_updated=datetime.now(timezone.utc) - timedelta(hours=7),
     )
     instance.refresh(indoor_temp_c=23.0, indoor_contributing=frozenset({"room"}))
     assert not instance.excess_heat_state.source
@@ -465,7 +467,7 @@ def test_stale_outdoor_sensor_releases_external_pause(coordinator):
     instance.indoor_sensor_readings = {"room": 20.0}
     instance.hass.states.get = lambda entity_id: SimpleNamespace(
         last_updated=datetime.now(timezone.utc) - timedelta(
-            hours=5 if entity_id == "sensor.outdoor" else 0),
+            hours=7 if entity_id == "sensor.outdoor" else 0),
     )
     instance.heating_pause = pause.request(pause.HeatingPause(), clock[0], 7200)
     instance.refresh(indoor_temp_c=20.0, indoor_contributing=frozenset({"room"}))

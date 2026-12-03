@@ -56,6 +56,8 @@ def control():
         CONF_INDOOR_SENSOR_MAX_AGE_HOURS=const.CONF_INDOOR_SENSOR_MAX_AGE_HOURS,
         CONF_OUTDOOR_TEMP_SENSOR=const.CONF_OUTDOOR_TEMP_SENSOR,
         CONF_OUTDOOR_SENSOR_MAX_AGE_HOURS=const.CONF_OUTDOOR_SENSOR_MAX_AGE_HOURS,
+        DEFAULT_INDOOR_SENSOR_MAX_AGE_HOURS=const.DEFAULT_INDOOR_SENSOR_MAX_AGE_HOURS,
+        DEFAULT_OUTDOOR_SENSOR_MAX_AGE_HOURS=const.DEFAULT_OUTDOOR_SENSOR_MAX_AGE_HOURS,
         OUTPUT_MODE_OUTDOOR_SPOOF=const.OUTPUT_MODE_OUTDOOR_SPOOF,
         OUTPUT_MODE_HEAT_CURVE_OFFSET=const.OUTPUT_MODE_HEAT_CURVE_OFFSET,
         OUTPUT_MODE_INDOOR_CLIMATE=const.OUTPUT_MODE_INDOOR_CLIMATE,
@@ -174,7 +176,7 @@ def test_unsafe_action_leaves_state_and_timer_unchanged(control, change):
 def test_stale_indoor_sensor_is_rejected_even_when_age_check_disabled(control):
     instance, _, _ = control
     instance.hass.states.get = lambda _: SimpleNamespace(
-        last_updated=datetime.now(timezone.utc) - timedelta(hours=5))
+        last_updated=datetime.now(timezone.utc) - timedelta(hours=7))
     with pytest.raises(ValidationError):
         asyncio.run(instance.async_pause_heating())
 
@@ -183,7 +185,7 @@ def test_stale_outdoor_sensor_is_rejected_even_when_age_check_disabled(control):
     instance, _, _ = control
     instance.hass.states.get = lambda entity_id: SimpleNamespace(
         last_updated=datetime.now(timezone.utc) - timedelta(
-            hours=5 if entity_id == "sensor.outdoor" else 0),
+            hours=7 if entity_id == "sensor.outdoor" else 0),
     )
     with pytest.raises(ValidationError):
         asyncio.run(instance.async_pause_heating())

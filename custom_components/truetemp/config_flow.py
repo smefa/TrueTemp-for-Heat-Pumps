@@ -382,6 +382,9 @@ class TrueTempConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                 user_input.setdefault(
                     CONF_INDOOR_SENSOR_MAX_AGE_HOURS, DEFAULT_INDOOR_SENSOR_MAX_AGE_HOURS
                 )
+                user_input.setdefault(
+                    CONF_OUTDOOR_SENSOR_MAX_AGE_HOURS, DEFAULT_OUTDOOR_SENSOR_MAX_AGE_HOURS
+                )
                 return self.async_create_entry(title=user_input[CONF_NAME], data=user_input)
         return self.async_show_form(
             step_id="user", data_schema=_user_data_schema(defaults), errors=errors

@@ -229,7 +229,7 @@ All under **Configure**, all skippable:
   primary using `indoor_aggregation`. In **Settings**, under the collapsed
   **Advanced** group. See [Multiple indoor sensors](#multiple-indoor-sensors).
 - **Sensor timeouts** — how many hours without a report before the indoor
-  sensor (default 4) or the outdoor sensor (default 0, off) counts as failed.
+  or outdoor sensor counts as failed. Default 6 for both; 0 switches the check off.
   Also under **Settings → Advanced**.
 - **Heat pump signals** — power, backup heat and pump mode, also under
   **Settings → Advanced**. Read and logged only for now. See

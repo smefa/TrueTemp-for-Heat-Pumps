@@ -124,6 +124,7 @@ from .const import (
     DEFAULT_ENABLE_WEATHER_LOOKAHEAD,
     DEFAULT_HEAT_CURVE_OFFSET_INVERT,
     DEFAULT_INDOOR_AGGREGATION,
+    DEFAULT_INDOOR_SENSOR_MAX_AGE_HOURS,
     DEFAULT_INDOOR_TARGET_TEMPERATURE,
     DEFAULT_OUTPUT_MODE,
     DEFAULT_PRICE_SIGNIFICANCE_FLOOR,
@@ -1069,7 +1070,7 @@ class TrueTempCoordinator(DataUpdateCoordinator[HeuristicResult]):
             _entry_value(
                 self.entry,
                 CONF_INDOOR_SENSOR_MAX_AGE_HOURS,
-                0,  # entries from before this option existed keep the old behaviour
+                DEFAULT_INDOOR_SENSOR_MAX_AGE_HOURS,
             )
             or 0
         )
@@ -2238,7 +2239,9 @@ class TrueTempCoordinator(DataUpdateCoordinator[HeuristicResult]):
             return False
         if not all(math.isfinite(value) for value in self.indoor_sensor_readings.values()):
             return False
-        max_age = float(_entry_value(self.entry, CONF_INDOOR_SENSOR_MAX_AGE_HOURS, 0) or 4)
+        max_age = float(_entry_value(
+            self.entry, CONF_INDOOR_SENSOR_MAX_AGE_HOURS, DEFAULT_INDOOR_SENSOR_MAX_AGE_HOURS
+        ) or DEFAULT_INDOOR_SENSOR_MAX_AGE_HOURS)
         for entity_id in contributing:
             sensor = self.hass.states.get(entity_id)
             last_seen = (
@@ -2254,7 +2257,9 @@ class TrueTempCoordinator(DataUpdateCoordinator[HeuristicResult]):
         last_seen = (
             getattr(sensor, "last_reported", None) or sensor.last_updated
         ) if sensor is not None else None
-        max_age = float(_entry_value(self.entry, CONF_OUTDOOR_SENSOR_MAX_AGE_HOURS, 0) or 4)
+        max_age = float(_entry_value(
+            self.entry, CONF_OUTDOOR_SENSOR_MAX_AGE_HOURS, DEFAULT_OUTDOOR_SENSOR_MAX_AGE_HOURS
+        ) or DEFAULT_OUTDOOR_SENSOR_MAX_AGE_HOURS)
         return last_seen is not None and dt_util.utcnow() - last_seen <= timedelta(hours=max_age)
 
     def _cancel_pause_timer(self) -> None:
@@ -2342,7 +2347,9 @@ class TrueTempCoordinator(DataUpdateCoordinator[HeuristicResult]):
     ) -> None:
         """Detect before learning, using this cycle's deliberate-heat decisions."""
         now = time.monotonic()
-        max_age = float(_entry_value(self.entry, CONF_INDOOR_SENSOR_MAX_AGE_HOURS, 0) or 4)
+        max_age = float(_entry_value(
+            self.entry, CONF_INDOOR_SENSOR_MAX_AGE_HOURS, DEFAULT_INDOOR_SENSOR_MAX_AGE_HOURS
+        ) or DEFAULT_INDOOR_SENSOR_MAX_AGE_HOURS)
         ready = len(contributing) == self.indoor_sensor_total_configured
         for entity_id in contributing:
             sensor = self.hass.states.get(entity_id)

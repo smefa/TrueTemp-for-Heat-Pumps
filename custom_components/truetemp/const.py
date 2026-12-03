@@ -242,13 +242,11 @@ DEFAULT_ENABLE_WIND_INPUT = False
 # silently change what an existing install publishes.
 DEFAULT_ENABLE_WEATHER_LOOKAHEAD = False
 DEFAULT_ENABLE_DATA_LOGGING = False
-# Off, same reason as the toggles above: an upgrade must not start failing a
-# sensor that used to be accepted.
-DEFAULT_OUTDOOR_SENSOR_MAX_AGE_HOURS = 0
-# Applied to new installs and shown in the options form; entries that predate
-# the option stay at 0 (off). Generous because sensors that report only on
-# change can stay quiet for hours.
-DEFAULT_INDOOR_SENSOR_MAX_AGE_HOURS = 4
+# Sensor timeouts, also used by installs that never saved them (0 = off).
+# Generous because sensors that report only on change can stay quiet for
+# hours; six hours of silence means the sensor is gone.
+DEFAULT_OUTDOOR_SENSOR_MAX_AGE_HOURS = 6
+DEFAULT_INDOOR_SENSOR_MAX_AGE_HOURS = 6
 DEFAULT_OUTPUT_MODE = OUTPUT_MODE_OUTDOOR_SPOOF
 DEFAULT_HEAT_CURVE_OFFSET_INVERT = False
 
