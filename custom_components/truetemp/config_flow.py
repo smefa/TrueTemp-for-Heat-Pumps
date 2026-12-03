@@ -114,11 +114,12 @@ from .vacation import (
 SECTION_OUTPUT_NUMBER = "output_number_push"
 SECTION_OHMONWIFI = "ohmonwifi_direct"
 # Same idea on the "settings" page: a collapsed group for the fields most
-# installs never touch (extra indoor sensors, heat pump signals).
+# installs never touch (extra indoor sensors, sensor timeout, heat pump signals).
 SECTION_ADVANCED = "advanced"
 _ADVANCED_KEYS = (
     CONF_INDOOR_TEMP_SENSORS_EXTRA,
     CONF_INDOOR_AGGREGATION,
+    CONF_INDOOR_SENSOR_MAX_AGE_HOURS,
     CONF_HEAT_PUMP_POWER_ENTITY,
     CONF_BACKUP_HEAT_ENTITY,
     CONF_PUMP_MODE_ENTITY,
@@ -224,6 +225,21 @@ def _advanced_settings_schema(current: dict[str, Any]) -> vol.Schema:
                     options=[MODE_AVERAGE, MODE_LOWEST, MODE_HIGHEST],
                     translation_key="indoor_aggregation",
                     mode=selector.SelectSelectorMode.DROPDOWN,
+                )
+            ),
+            vol.Required(
+                CONF_INDOOR_SENSOR_MAX_AGE_HOURS,
+                default=current.get(
+                    CONF_INDOOR_SENSOR_MAX_AGE_HOURS,
+                    DEFAULT_INDOOR_SENSOR_MAX_AGE_HOURS,
+                ),
+            ): selector.NumberSelector(
+                selector.NumberSelectorConfig(
+                    min=0,
+                    max=72,
+                    step=1,
+                    unit_of_measurement="h",
+                    mode="box",
                 )
             ),
             # Heat pump signals: read and logged only (heat_pump.py).
@@ -467,6 +483,10 @@ class TrueTempOptionsFlow(config_entries.OptionsFlow):
                 user_input[CONF_INDOOR_AGGREGATION] = current.get(
                     CONF_INDOOR_AGGREGATION, DEFAULT_INDOOR_AGGREGATION
                 )
+            if user_input[CONF_INDOOR_SENSOR_MAX_AGE_HOURS] is None:
+                user_input[CONF_INDOOR_SENSOR_MAX_AGE_HOURS] = current.get(
+                    CONF_INDOOR_SENSOR_MAX_AGE_HOURS, DEFAULT_INDOOR_SENSOR_MAX_AGE_HOURS
+                )
             new_indoor = user_input[CONF_INDOOR_TEMP_SENSOR]
             if new_indoor != self.config_entry.unique_id:
                 # OptionsFlow has no async_set_unique_id/_abort_if_unique_id_configured
@@ -512,21 +532,6 @@ class TrueTempOptionsFlow(config_entries.OptionsFlow):
                         default=current.get(CONF_INDOOR_TEMP_SENSOR),
                     ): selector.EntitySelector(
                         selector.EntitySelectorConfig(domain="sensor")
-                    ),
-                    vol.Required(
-                        CONF_INDOOR_SENSOR_MAX_AGE_HOURS,
-                        default=current.get(
-                            CONF_INDOOR_SENSOR_MAX_AGE_HOURS,
-                            DEFAULT_INDOOR_SENSOR_MAX_AGE_HOURS,
-                        ),
-                    ): selector.NumberSelector(
-                        selector.NumberSelectorConfig(
-                            min=0,
-                            max=72,
-                            step=1,
-                            unit_of_measurement="h",
-                            mode="box",
-                        )
                     ),
                     vol.Required(
                         CONF_OUTDOOR_TEMP_SENSOR,
