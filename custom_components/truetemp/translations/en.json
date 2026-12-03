@@ -267,6 +267,9 @@
       "indoor_climate_target_temperature": {
         "name": "Indoor climate target temperature"
       },
+      "offset_forecast": {
+        "name": "Outdoor offset forecast"
+      },
       "learned_offset": {
         "name": "Learned offset"
       },

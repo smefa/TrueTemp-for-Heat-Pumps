@@ -860,6 +860,23 @@ def hold_offset_at(
     return shared_weight(outdoor_c) * shared_offset_c + local_offset_at(bins, outdoor_c)
 
 
+def forecast_hold_offset(state: LearnerState, outdoor_c: float) -> float:
+    """The steady offset the learner would hold at `outdoor_c`, clamped the way
+    `learner_step` clamps it: the authority ramp on both sides, the band's own
+    capacity ceiling on the heating side. No proportional term, since a
+    forecast assumes indoor sits on target. Used by `shift_forecast.py`.
+    """
+    authority = authority_for(state.total_samples)
+    ceiling = _clamp(
+        state.bins[bin_index_for(outdoor_c)].ceiling_c, CEILING_MIN_C, MAX_AUTHORITY_C
+    )
+    return _clamp(
+        hold_offset_at(state.bins, state.shared_offset_c, outdoor_c),
+        -min(authority, ceiling),
+        authority,
+    )
+
+
 def _apply_learning(
     bins: tuple[OutdoorBin, ...],
     shared_offset_c: float,
