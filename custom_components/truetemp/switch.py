@@ -90,8 +90,8 @@ class ActiveSwitch(TrueTempEntity, SwitchEntity, RestoreEntity):
             self.coordinator.is_active = last_state.state == "on"
         # else: keep the coordinator's default (off).
         # The coordinator's first refresh already ran (before this entity
-        # existed to restore anything) with default-derived values and may
-        # have pushed them to hardware. Request a fresh cycle now so the
+        # existed to restore anything) with default-derived values, held back
+        # from the pump by `output_held`. Request a fresh cycle now so the
         # restored value reaches the output promptly rather than waiting up
         # to a full update interval. The debouncer coalesces this with the
         # other entities' restores into one refresh.

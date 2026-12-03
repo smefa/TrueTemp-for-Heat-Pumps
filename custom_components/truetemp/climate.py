@@ -179,8 +179,8 @@ class TrueTempThermostat(TrueTempEntity, ClimateEntity, RestoreEntity):
         if preset in PRICE_TIERS:
             self.coordinator.price_comfort_tier = preset
         # The coordinator's first refresh ran before this entity existed to
-        # restore anything, on default-derived values that may already have
-        # been pushed to hardware. Request a fresh cycle now rather than
+        # restore anything, on default-derived values (shown, but held back
+        # from the pump by `output_held`). Request a fresh cycle now rather than
         # waiting up to a full update interval for the restored values to
         # reach the output.
         await self.coordinator.async_request_refresh()

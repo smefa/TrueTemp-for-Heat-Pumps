@@ -515,6 +515,13 @@ class TrueTempCoordinator(DataUpdateCoordinator[HeuristicResult]):
         # recommendation, rather than the integration silently steering the
         # heat pump from the moment it's installed.
         self.is_active: bool = False
+        # True until setup has added the entities, which restore `is_active`
+        # (and the target) from before the restart. Until then the output
+        # push is skipped: the first refresh runs on the "off" default above
+        # and would otherwise write a neutral value (0 offset, raw outdoor)
+        # to the pump for a cycle on every restart. Released by
+        # `async_setup_entry`.
+        self.output_held: bool = True
         self.indoor_target_c: float = _entry_value(
             entry, CONF_INDOOR_TARGET_TEMPERATURE, DEFAULT_INDOOR_TARGET_TEMPERATURE
         )
@@ -2358,6 +2365,8 @@ class TrueTempCoordinator(DataUpdateCoordinator[HeuristicResult]):
         in another section's fields must never cause a double push to the
         same pump.
         """
+        if self.output_held:
+            return
         if self.output_mode == OUTPUT_MODE_HEAT_CURVE_OFFSET:
             await self._async_push_heat_curve_offset(result)
             return

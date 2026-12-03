@@ -76,7 +76,7 @@ def control():
     instance = SimpleNamespace(
         heating_pause=pause.HeatingPause(), _pause_adjustment_c=0.0,
         _pause_since_learning=False, _pause_timer_unsub=None,
-        is_active=True, last_update_success=True, comfort_min_c=18.0,
+        is_active=True, output_held=False, last_update_success=True, comfort_min_c=18.0,
         indoor_sensor_readings={"room": 21.0}, indoor_sensor_total_configured=1,
         entry={const.CONF_OUTDOOR_TEMP_SENSOR: "sensor.outdoor"}, hass=SimpleNamespace(
             states=SimpleNamespace(get=lambda _: SimpleNamespace(
@@ -210,6 +210,20 @@ def test_outdoor_pause_pushes_warm_value_on_both_channels(control):
     assert "stop requested" in output.reason
     instance._async_push_ohmonwifi.assert_awaited_once_with("pump.local", 25.0)
     instance._async_push_number_entity.assert_awaited_once_with("number.outdoor", 25.0)
+    instance.hass.services.async_call.assert_not_awaited()
+
+
+@pytest.mark.parametrize("mode", [
+    const.OUTPUT_MODE_OUTDOOR_SPOOF, const.OUTPUT_MODE_HEAT_CURVE_OFFSET,
+    const.OUTPUT_MODE_INDOOR_CLIMATE,
+])
+def test_nothing_is_pushed_until_entities_have_restored(control, mode):
+    instance, _, _ = control
+    instance.output_mode = mode
+    instance.output_held = True
+    asyncio.run(instance._async_push_output(result()))
+    instance._async_push_ohmonwifi.assert_not_awaited()
+    instance._async_push_number_entity.assert_not_awaited()
     instance.hass.services.async_call.assert_not_awaited()
 
 

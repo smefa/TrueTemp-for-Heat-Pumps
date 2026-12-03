@@ -201,6 +201,10 @@ async def async_setup_entry(hass: HomeAssistant, entry: TrueTempConfigEntry) -> 
         )
 
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
+    # Every entity has now restored its state (see
+    # TrueTempCoordinator.output_held), so the next cycle may write to the pump.
+    coordinator.output_held = False
+    await coordinator.async_request_refresh()
     return True
 
 
