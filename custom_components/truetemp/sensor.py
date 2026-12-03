@@ -178,6 +178,12 @@ class CompensatedOutdoorTempSensor(TrueTempEntity, SensorEntity):
 
     Reports unavailable only in OUTPUT_MODE_INDOOR_CLIMATE, where neither the
     outdoor spoof nor the offset path is in use.
+
+    `offset_forecast` holds the next 48 hours of `compensated - raw`, hourly,
+    for planners such as EMHASS that add it to their own weather forecast
+    (see shift_forecast.py). Price counts until `offset_price_until`. HA
+    converts the state to the displayed unit but never attributes, so the
+    offsets are converted here to match: a difference, so x1.8 and no +32.
     """
 
     _attr_translation_key = "compensated_outdoor_temperature"
@@ -185,6 +191,10 @@ class CompensatedOutdoorTempSensor(TrueTempEntity, SensorEntity):
     _attr_device_class = SensorDeviceClass.TEMPERATURE
     _attr_native_unit_of_measurement = UnitOfTemperature.CELSIUS
     _attr_state_class = SensorStateClass.MEASUREMENT
+    # Recomputed every hour: read it live, don't record it.
+    _unrecorded_attributes = frozenset(
+        {"offset_forecast", "offset_price_until", "offset_forecast_updated_at"}
+    )
 
     def __init__(
         self,
@@ -209,6 +219,28 @@ class CompensatedOutdoorTempSensor(TrueTempEntity, SensorEntity):
         if not self.coordinator.is_active:
             return result.raw_outdoor_temp_c
         return result.compensated_outdoor_temp_c
+
+    @property
+    def extra_state_attributes(self) -> dict:
+        coordinator = self.coordinator
+        scale = 1.8 if self.unit_of_measurement == UnitOfTemperature.FAHRENHEIT else 1.0
+        price_until = coordinator.offset_forecast_price_until
+        updated_at = coordinator.offset_forecast_updated_at
+        return {
+            "offset_forecast": [
+                {
+                    "datetime": dt_util.as_local(start).isoformat(),
+                    "offset": round(offset * scale, 2) + 0.0,
+                }
+                for start, offset in coordinator.offset_forecast
+            ],
+            "offset_price_until": (
+                None if price_until is None else price_until.isoformat()
+            ),
+            "offset_forecast_updated_at": (
+                None if updated_at is None else updated_at.isoformat()
+            ),
+        }
 
 
 class HeatPumpOffsetSensor(TrueTempEntity, SensorEntity):

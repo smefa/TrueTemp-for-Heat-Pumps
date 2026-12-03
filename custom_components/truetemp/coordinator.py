@@ -22,6 +22,7 @@ and `lag.push` once `LEARNER_STEP_SECONDS` have genuinely elapsed.
 
 from __future__ import annotations
 
+from functools import partial
 import logging
 import math
 import time
@@ -188,6 +189,7 @@ from .learner import (
     LearnerResult,
     LearnerState,
     initial_state as learner_initial_state,
+    forecast_hold_offset,
     recoverable_sag_c,
     reset_bin as learner_reset_bin,
     step as learner_step,
@@ -205,6 +207,13 @@ from .outdoor_guard import (
     check as outdoor_guard_check,
     confirm_due_s as outdoor_guard_confirm_due_s,
     source_lost as outdoor_guard_source_lost,
+)
+from .shift_forecast import (
+    FORECAST_HOURS as SHIFT_FORECAST_HOURS,
+    WEATHER_HORIZON_HOURS as SHIFT_FORECAST_WEATHER_HORIZON_HOURS,
+    PriceSlot,
+    forecast_offsets,
+    price_until_h as shift_forecast_price_until_h,
 )
 from .target_recovery import TargetRecovery, resolve as resolve_target_recovery
 from .vacation import (
@@ -307,6 +316,7 @@ def _forecast_offsets(
     now: datetime,
     field: str,
     convert: Callable[[float], float],
+    horizon_h: float = WEATHER_LOOKAHEAD_HORIZON_HOURS,
 ) -> tuple[tuple[float, float], ...] | None:
     """One forecast field as sorted `(hours_from_now, value)` pairs, or None.
 
@@ -340,7 +350,7 @@ def _forecast_offsets(
         except (TypeError, ValueError):
             continue
         hours = (dt_util.as_local(when) - now).total_seconds() / 3600.0
-        if hours > WEATHER_LOOKAHEAD_HORIZON_HOURS:
+        if hours > horizon_h:
             continue
         offsets.append((hours, value))
     if not offsets:
@@ -580,6 +590,13 @@ class TrueTempCoordinator(DataUpdateCoordinator[HeuristicResult]):
         # drops the hold, which is the safe direction.
         self._sun_hold = SunHoldState()
         self._forecast_cloud_now_pct: float | None = None
+
+        # Hourly forecast of the published outdoor offset (shift_forecast.py),
+        # for external planners. (hour start in UTC, offset) pairs.
+        self.offset_forecast: tuple[tuple[datetime, float], ...] = ()
+        self.offset_forecast_price_until: datetime | None = None
+        self.offset_forecast_updated_at: datetime | None = None
+        self._offset_forecast_key: tuple | None = None
 
     # --- Configuration views -------------------------------------------------
 
@@ -1216,7 +1233,25 @@ class TrueTempCoordinator(DataUpdateCoordinator[HeuristicResult]):
         self._forecast_cloud_now_pct = None
         if not self.lookahead_enabled or not hourly:
             return None, None, None
-        now = dt_util.now()
+        outdoor_series, wind_series, cloud_series, solar_series = self._weather_series(
+            hourly, weather_state, dt_util.now(), WEATHER_LOOKAHEAD_HORIZON_HOURS
+        )
+        # The forecast's cloud for the current hour (its entry at or before
+        # now), for the sun pre-cool hold's "forecast sun not showing up" check.
+        if cloud_series and cloud_series[0][0] <= 0.0:
+            self._forecast_cloud_now_pct = cloud_series[0][1]
+        return outdoor_series, wind_series, solar_series
+
+    def _weather_series(
+        self, hourly: list, weather_state: State, now: datetime, horizon_h: float
+    ) -> tuple[
+        tuple[tuple[float, float], ...] | None,
+        tuple[tuple[float, float], ...] | None,
+        tuple[tuple[float, float], ...] | None,
+        tuple[tuple[float, float], ...] | None,
+    ]:
+        """Outdoor, wind, cloud and solar `(hours_from_now, value)` series
+        from an hourly forecast, in °C, m/s, % and 0..1 solar effect."""
         temp_unit = weather_state.attributes.get(
             "temperature_unit", UnitOfTemperature.CELSIUS
         )
@@ -1230,6 +1265,7 @@ class TrueTempCoordinator(DataUpdateCoordinator[HeuristicResult]):
             lambda v: TemperatureConverter.convert(
                 v, temp_unit, UnitOfTemperature.CELSIUS
             ),
+            horizon_h,
         )
         wind_series = _forecast_offsets(
             hourly,
@@ -1238,12 +1274,11 @@ class TrueTempCoordinator(DataUpdateCoordinator[HeuristicResult]):
             lambda v: SpeedConverter.convert(
                 v, wind_unit, UnitOfSpeed.METERS_PER_SECOND
             ),
+            horizon_h,
         )
-        cloud_series = _forecast_offsets(hourly, now, "cloud_coverage", float)
-        # The forecast's cloud for the current hour (its entry at or before
-        # now), for the sun pre-cool hold's "forecast sun not showing up" check.
-        if cloud_series and cloud_series[0][0] <= 0.0:
-            self._forecast_cloud_now_pct = cloud_series[0][1]
+        cloud_series = _forecast_offsets(
+            hourly, now, "cloud_coverage", float, horizon_h
+        )
         solar_series: tuple[tuple[float, float], ...] | None = None
         if cloud_series:
             try:
@@ -1265,7 +1300,7 @@ class TrueTempCoordinator(DataUpdateCoordinator[HeuristicResult]):
                 )
             except Exception as err:  # noqa: BLE001 - soft-degrade on any failure
                 _LOGGER.debug("Could not project future sun elevation: %s", err)
-        return outdoor_series, wind_series, solar_series
+        return outdoor_series, wind_series, cloud_series, solar_series
 
     def _read_sun_elevation(self) -> float:
         sun_state = self.hass.states.get("sun.sun")
@@ -2109,24 +2144,185 @@ class TrueTempCoordinator(DataUpdateCoordinator[HeuristicResult]):
         learner = self.learner_result
         lag = self._lag_result()
         offset_c = learner.offset_c if learner else 0.0
-        result = compute(replace(
+        final_inputs = replace(
             inputs, learned_offset_c=offset_c,
             fall_minutes=lag.fall_minutes, rise_minutes=lag.rise_minutes,
             recoverable_sag_c=(recoverable_sag_c(
                 learner.close_rate_c_per_h, lag.rise_hours * TAU_I_LAG_MULTIPLE,
             ) if learner else 0.0),
             excess_heat_source=self.excess_heat_state.source,
-        ), self._params())
+        )
+        result = compute(final_inputs, self._params())
 
         result = self._apply_heating_pause(result)
 
         # A real side effect when configured, but it never affects `result`.
         await self._async_push_output(result)
+        await self._async_refresh_offset_forecast(final_inputs)
 
         if self.data_logging_enabled:
             await self._log_data_point(result)
 
         return result
+
+    async def _async_refresh_offset_forecast(self, base_inputs: HeuristicInputs) -> None:
+        """Recompute the 48 h offset forecast once per clock hour, or sooner
+        when something it depends on changes (prices, target, settings,
+        vacation plans, compensation toggled). A result computed without the
+        weather forecast is published but not cached, so it is retried next
+        cycle. Never fails the update cycle."""
+        if self.output_mode == OUTPUT_MODE_INDOOR_CLIMATE:
+            # No forecast there: how far a room-thermostat setpoint moves the
+            # pump depends on its room-sensor influence, which is unknown, so
+            # an outdoor-equivalent forecast would not describe the pump.
+            return
+        now = dt_util.now()
+        hour_start = now.replace(minute=0, second=0, microsecond=0)
+        price_entries = self._read_price_entries()
+        # Settings that shape the forecast; the per-cycle parts (vacation-
+        # effective target, catch-up, manual recovery) are replaced by the
+        # forecast itself, so they are left out to keep the key stable.
+        settings = replace(
+            self._params(),
+            indoor_target_c=0.0,
+            enable_vacation_catchup=False,
+            manual_target_adjustment_c=0.0,
+        )
+        key = (
+            hour_start,
+            tuple(price_entries),
+            self.is_active,
+            repr(settings),
+            self.price_significance_floor_c,
+            self.vacation_armed,
+            repr(self.vacation_plans),
+            repr(self._vacation_return_ramp),
+        )
+        if key == self._offset_forecast_key:
+            return
+        try:
+            offsets, price_until_h, complete = await self._async_compute_offset_forecast(
+                base_inputs, now, hour_start, price_entries
+            )
+        except Exception as err:  # noqa: BLE001 - the forecast is informational
+            _LOGGER.warning("Could not compute the offset forecast: %s", err)
+            return
+        hour_start_utc = dt_util.as_utc(hour_start)
+        self.offset_forecast = tuple(
+            (hour_start_utc + timedelta(hours=k), offset)
+            for k, offset in enumerate(offsets)
+        )
+        self.offset_forecast_price_until = (
+            None
+            if price_until_h is None
+            else dt_util.as_utc(now) + timedelta(hours=price_until_h)
+        )
+        self.offset_forecast_updated_at = now
+        self._offset_forecast_key = key if complete else None
+
+    async def _async_compute_offset_forecast(
+        self,
+        base_inputs: HeuristicInputs,
+        now: datetime,
+        hour_start: datetime,
+        price_entries: list[tuple[datetime, float]],
+    ) -> tuple[tuple[float, ...], float | None, bool]:
+        """(hourly offsets, price end in hours from now, whether the weather
+        forecast was available when one is configured)."""
+        # Hour arithmetic in UTC: subtracting or adding to two datetimes in
+        # the same local zone uses wall-clock time, which is an hour off
+        # across a DST change inside the 48 h window.
+        now_utc = dt_util.as_utc(now)
+        first_hour_h = (dt_util.as_utc(hour_start) - now_utc).total_seconds() / 3600.0
+        slots = tuple(
+            PriceSlot(
+                (dt_util.as_utc(start) - now_utc).total_seconds() / 3600.0,
+                price,
+                start.date().isoformat(),
+            )
+            for start, price in price_entries
+        )
+        if not self.is_active:
+            # The pump sees raw outdoor while compensation is off.
+            return (0.0,) * SHIFT_FORECAST_HOURS, shift_forecast_price_until_h(slots), True
+
+        outdoor = wind = cloud = solar = None
+        weather_entity_id = _entry_value(self.entry, CONF_WEATHER_ENTITY, None)
+        weather_state = (
+            self.hass.states.get(weather_entity_id) if weather_entity_id else None
+        )
+        complete = not weather_entity_id
+        if _state_is_usable(weather_state):
+            try:
+                response = await self.hass.services.async_call(
+                    "weather",
+                    "get_forecasts",
+                    {"entity_id": weather_entity_id, "type": "hourly"},
+                    blocking=True,
+                    return_response=True,
+                )
+                hourly = list(response[weather_entity_id]["forecast"] or [])
+            except Exception as err:  # noqa: BLE001 - soft-degrade
+                _LOGGER.debug("No hourly forecast for the offset forecast: %s", err)
+                hourly = []
+            if hourly:
+                outdoor, wind, cloud, solar = self._weather_series(
+                    hourly, weather_state, now_utc, SHIFT_FORECAST_WEATHER_HORIZON_HOURS
+                )
+                complete = True
+
+        try:
+            observer = get_astral_observer(self.hass)
+        except Exception as err:  # noqa: BLE001 - soft-degrade
+            _LOGGER.debug("No sun position for the offset forecast: %s", err)
+            observer = None
+
+        def sun_at(t_h: float) -> tuple[float, float]:
+            if observer is None:
+                return 0.0, 180.0
+            when = now_utc + timedelta(hours=t_h)
+            return astral_elevation(observer, when), astral_azimuth(observer, when)
+
+        learner_state = self.learner_state
+        vacation_armed = self.vacation_armed
+        plans = self.vacation_plans
+        normal_target_c = self.indoor_target_c
+        rise_hours = self._lag_result().rise_hours
+        return_ramp = self._vacation_return_ramp
+
+        def target_at(t_h: float) -> float:
+            result, _plan_id, _ramp = resolve_vacation_with_return_ramp(
+                # Plans are naive local times.
+                now=dt_util.as_local(now_utc + timedelta(hours=t_h)).replace(tzinfo=None),
+                master_armed=vacation_armed,
+                plans=plans,
+                normal_target_c=normal_target_c,
+                rise_hours=rise_hours,
+                return_ramp=return_ramp,
+            )
+            return result.target_c
+
+        forecast = await self.hass.async_add_executor_job(
+            partial(
+                forecast_offsets,
+                base_inputs=base_inputs,
+                params=self._params(),
+                first_hour_h=first_hour_h,
+                outdoor_forecast=outdoor,
+                wind_forecast_ms=wind,
+                cloud_forecast_pct=cloud,
+                solar_forecast=solar,
+                price_slots=slots,
+                price_history=self.price_spread_history,
+                price_significance_floor_c=self.price_significance_floor_c,
+                sun_at=sun_at,
+                learned_offset_at=lambda outdoor_c: forecast_hold_offset(
+                    learner_state, outdoor_c
+                ),
+                target_at=target_at,
+            )
+        )
+        return forecast.offsets_c, forecast.price_until_h, complete
 
     def _apply_heating_pause(self, result: HeuristicResult) -> HeuristicResult:
         result = replace(
