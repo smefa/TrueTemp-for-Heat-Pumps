@@ -122,16 +122,16 @@ class TestForecast:
 
     def test_hourly_average_and_rounding(self):
         # Offset follows sample time inside the hour: 0, 0.25, 0.5, 0.75 of a
-        # degree → mean 0.375 → 0.4.
+        # degree → mean 0.375 → 0.38.
         result = run(
             outdoor_forecast=((0.0, 0.0), (48.0, 48.0)),
             learned_offset_at=lambda o: o - int(o),
             hours=1,
         )
-        assert result.offsets_c == (0.4,)
+        assert result.offsets_c == (0.38,)
 
     def test_negative_zero_is_normalised(self):
-        result = run(learned_offset_at=lambda o: -0.01, hours=1)
+        result = run(learned_offset_at=lambda o: -0.001, hours=1)
         assert str(result.offsets_c[0]) == "0.0"
 
     def test_vacation_setback_forecasts_feedforward(self):

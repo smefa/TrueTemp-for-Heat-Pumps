@@ -77,7 +77,7 @@ class PriceSlot:
 
 @dataclass(frozen=True)
 class ForecastResult:
-    """Hourly offsets, rounded to 0.1 °C, and where price stops counting."""
+    """Hourly offsets, rounded to 0.01 °C, and where price stops counting."""
 
     offsets_c: tuple[float, ...]
     # End of the last published price slot, hours from now. None without
@@ -281,6 +281,6 @@ def forecast_offsets(
         )
 
     return ForecastResult(
-        offsets_c=tuple(round(sum(v) / len(v), 1) + 0.0 for v in per_hour),
+        offsets_c=tuple(round(sum(v) / len(v), 2) + 0.0 for v in per_hour),
         price_until_h=prices.until_h,
     )

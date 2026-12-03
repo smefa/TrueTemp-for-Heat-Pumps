@@ -230,7 +230,7 @@ class CompensatedOutdoorTempSensor(TrueTempEntity, SensorEntity):
             "offset_forecast": [
                 {
                     "datetime": dt_util.as_local(start).isoformat(),
-                    "offset": round(offset * scale, 1) + 0.0,
+                    "offset": round(offset * scale, 2) + 0.0,
                 }
                 for start, offset in coordinator.offset_forecast
             ],
