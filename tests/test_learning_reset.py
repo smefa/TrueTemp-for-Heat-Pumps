@@ -60,7 +60,7 @@ def coordinator():
             heating_type="radiators", sample_counter=500, evaluated_through=400,
         ),
         daily_pattern_state=daily_pattern.update(
-            daily_pattern.initial_state(), 20.5, 0.3, 15.0
+            daily_pattern.initial_state(), "2026-11-30", False, 20.5, 0.3, 1.0
         ),
         learner_result=object(),
         lag_result=object(),

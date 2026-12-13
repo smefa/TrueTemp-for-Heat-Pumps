@@ -66,6 +66,17 @@ class TestManualTargetRecovery:
         assert updated.total_samples == state.total_samples
         assert "manual target recovery" in result.reason
 
+    def test_price_recovery_freezes_learning(self):
+        state = mature_state()
+        updated, result = learner.step(
+            state,
+            make_inputs(indoor_temp_c=20.0, price_recovery=True),
+        )
+        assert updated.bins == state.bins
+        assert updated.shared_offset_c == state.shared_offset_c
+        assert updated.total_samples == state.total_samples
+        assert "recovering after price braking" in result.reason
+
     def test_learning_resumes_after_assistance(self):
         state, _ = learner.step(
             mature_state(),
@@ -320,6 +331,17 @@ class TestFreezing:
         _, result = learner.step(state, make_inputs(is_active=False))
         assert result.frozen
         assert result.hold_offset_c == pytest.approx(-1.5)
+
+    def test_indoor_climate_output_does_not_learn(self):
+        # A cold room would normally be integrated; in indoor-climate mode the
+        # room thermostat owns that error, so the bins must not move.
+        state = mature_state()
+        updated, result = learner.step(
+            state, make_inputs(indoor_temp_c=19.0, indoor_climate_output=True)
+        )
+        assert result.frozen
+        assert result.freeze_reason == learner.FREEZE_REASON_INDOOR_CLIMATE
+        assert updated.bins == state.bins
 
 
 class TestSaturation:

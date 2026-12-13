@@ -25,6 +25,7 @@ heuristic = load("heuristic")
 learner = load("learner")
 lag = load("lag")
 recovery = load("target_recovery")
+price_recovery = load("price_recovery")
 excess = load("excess_heat")
 pause = load("heating_pause")
 const = load("const")
@@ -72,6 +73,13 @@ def coordinator():
                          if getattr(node, "name", None) == "_advance_excess_heat")
     clock = [1000.0]
     inputs_seen = []
+    # Price shift the heuristic reports this cycle; prices themselves are off.
+    shift = [0.0]
+
+    def compute(inputs, params):
+        result = heuristic.compute(inputs, params)
+        return replace(result, price_shift_applied_c=shift[0],
+                       price_braking=abs(shift[0]) > 0.05)
 
     def step(state, inputs):
         inputs_seen.append(inputs)
@@ -89,16 +97,21 @@ def coordinator():
         CONF_INDOOR_SENSOR_MAX_AGE_HOURS=const.CONF_INDOOR_SENSOR_MAX_AGE_HOURS,
         CONF_OUTDOOR_TEMP_SENSOR=const.CONF_OUTDOOR_TEMP_SENSOR,
         CONF_OUTDOOR_SENSOR_MAX_AGE_HOURS=const.CONF_OUTDOOR_SENSOR_MAX_AGE_HOURS,
+        DEFAULT_INDOOR_SENSOR_MAX_AGE_HOURS=const.DEFAULT_INDOOR_SENSOR_MAX_AGE_HOURS,
+        DEFAULT_OUTDOOR_SENSOR_MAX_AGE_HOURS=const.DEFAULT_OUTDOOR_SENSOR_MAX_AGE_HOURS,
         CONF_EXCESS_HEAT_MARGIN_C=const.CONF_EXCESS_HEAT_MARGIN_C,
         DEFAULT_EXCESS_HEAT_MARGIN_C=const.DEFAULT_EXCESS_HEAT_MARGIN_C,
         OUTPUT_MODE_OUTDOOR_SPOOF=const.OUTPUT_MODE_OUTDOOR_SPOOF,
-        HeuristicInputs=heuristic.HeuristicInputs, compute=heuristic.compute,
+        OUTPUT_MODE_INDOOR_CLIMATE=const.OUTPUT_MODE_INDOOR_CLIMATE,
+        HeuristicInputs=heuristic.HeuristicInputs, compute=compute,
         recoverable_sag_c=learner.recoverable_sag_c,
         TAU_I_LAG_MULTIPLE=learner.TAU_I_LAG_MULTIPLE,
         SOLAR_GAIN_C=heuristic.SOLAR_GAIN_C, solar_effect_of=heuristic.solar_effect_of,
         time=SimpleNamespace(monotonic=lambda: clock[0]),
         TargetRecovery=recovery.TargetRecovery,
         resolve_target_recovery=recovery.resolve,
+        resolve_price_recovery=price_recovery.resolve,
+        price_recovery_holding=price_recovery.holding,
         VACATION_ACTIVE_PHASES=vacation.ACTIVE_PHASES,
         SPOOF_PER_INDOOR_C=learner.SPOOF_PER_INDOOR_C,
         resolve_heating_hard_limit_engaged=heuristic.resolve_heating_hard_limit_engaged,
@@ -114,7 +127,7 @@ def coordinator():
                              level=0), advance, excess_method, refresh] + [
             node for node in control.body if getattr(node, "name", None) in (
                 "_advance_heating_pause", "_pause_indoor_ready", "_pause_outdoor_ready",
-                "_cancel_pause_timer",
+                "_cancel_pause_timer", "_advance_price_recovery",
             )
         ],
         type_ignores=[],
@@ -138,6 +151,10 @@ def coordinator():
         _target_recovery=recovery.TargetRecovery(21.0, was_enabled=True),
         _manual_target_adjustment_c=0.0,
         _manual_recovery_since_learning=False,
+        _price_recovery=price_recovery.PriceRecovery(),
+        _price_recovery_adjustment_c=0.0,
+        _price_recovery_since_learning=False,
+        price_enabled=True,
         _learner_last_step_s=100.0,
         _last_indoor_sensor_set=None,
         is_active=True,
@@ -149,11 +166,13 @@ def coordinator():
         learner_state=learner.initial_state(),
         _lag_result=lambda: instance.lag_result,
         _schedule_state_save=lambda: None,
-        _advance_daily_pattern=lambda: None,
+        _advance_daily_pattern=lambda *_: None,
+        _daily_pattern_c=lambda: 0.0,
     )
+    instance.price_shift = shift
     instance._advance_excess_heat = MethodType(namespace["_advance_excess_heat"], instance)
     for method in ("_advance_heating_pause", "_pause_indoor_ready", "_pause_outdoor_ready",
-                   "_cancel_pause_timer"):
+                   "_cancel_pause_timer", "_advance_price_recovery"):
         setattr(instance, method, MethodType(namespace[method], instance))
     instance._advance_learning = MethodType(namespace["_advance_learning"], instance)
     instance._due_for_learner_step = (
@@ -161,6 +180,59 @@ def coordinator():
     )
     instance.refresh = MethodType(namespace["refresh"], instance)
     return instance, clock, inputs_seen
+
+
+def test_price_brake_end_recovers_with_learning_frozen(coordinator):
+    instance, clock, seen = coordinator
+    instance._learner_last_step_s = clock[0]
+    instance.price_shift[0] = 3.0
+    assert not instance.refresh(indoor_temp_c=20.2)
+    assert instance._price_recovery_adjustment_c == 0.0
+    assert instance._price_recovery.shift_sign == 1.0
+
+    # The cycle that publishes the end of the brake starts recovery.
+    instance.price_shift[0] = 0.0
+    clock[0] += 900.0
+    assert instance.refresh(indoor_temp_c=20.2)
+    assert instance._price_recovery_adjustment_c == pytest.approx(-1.6)
+    assert seen[-1].price_recovery
+    assert instance.learner_state.total_samples == 0
+
+    # Ends near target; the sticky flag still freezes the next learner step.
+    clock[0] += 60.0
+    instance.refresh(indoor_temp_c=20.95)
+    assert instance._price_recovery_adjustment_c == 0.0
+    clock[0] += 900.0
+    assert instance.refresh(indoor_temp_c=20.95)
+    assert not seen[-1].price_recovery
+
+
+def test_manual_assistance_takes_precedence_over_price_recovery(coordinator):
+    instance, clock, _ = coordinator
+    instance.price_shift[0] = 3.0
+    instance.refresh(indoor_temp_c=20.2)
+    instance.price_shift[0] = 0.0
+    instance.indoor_target_c = 21.5
+    instance.vacation_result.target_c = 21.5
+    clock[0] += 60.0
+    instance.refresh(indoor_temp_c=20.2)
+    assert instance._manual_target_adjustment_c != 0.0
+    assert instance._price_recovery_adjustment_c == 0.0
+
+
+def test_shift_that_never_reached_the_pump_starts_no_recovery(coordinator):
+    """Compensation off during the brake: the pump never saw it."""
+    instance, clock, _ = coordinator
+    instance.is_active = False
+    instance.price_shift[0] = 3.0
+    instance.refresh(indoor_temp_c=20.2)
+    instance.is_active = True
+    instance.price_shift[0] = 0.0
+    for _ in range(2):
+        clock[0] += 900.0
+        instance.refresh(indoor_temp_c=20.2)
+        assert instance._price_recovery_adjustment_c == 0.0
+        assert not instance._price_recovery_since_learning
 
 
 def test_manual_change_freezes_the_same_learning_step(coordinator):
@@ -220,7 +292,7 @@ def test_sensor_freshness_releases_pause_even_if_general_age_check_is_off(coordi
         clock[0] += 900
     assert instance.excess_heat_state.source == "fireplace"
     instance.hass.states.get = lambda _: SimpleNamespace(
-        last_updated=datetime.now(timezone.utc) - timedelta(hours=5),
+        last_updated=datetime.now(timezone.utc) - timedelta(hours=7),
     )
     instance.refresh(indoor_temp_c=23.0, indoor_contributing=frozenset({"room"}))
     assert not instance.excess_heat_state.source
@@ -358,6 +430,7 @@ def test_external_pause_freezes_learning_in_every_output_mode(coordinator, mode)
     instance.refresh(indoor_temp_c=20.0, indoor_contributing=frozenset({"room"}))
     assert instance.heating_pause.active
     assert seen[-1].heating_pause
+    assert seen[-1].indoor_climate_output == (mode == const.OUTPUT_MODE_INDOOR_CLIMATE)
     assert instance.learner_state.bins == before.bins
     assert instance.learner_state.total_samples == before.total_samples
     assert not instance.lag_state.indoors_c
@@ -465,7 +538,7 @@ def test_stale_outdoor_sensor_releases_external_pause(coordinator):
     instance.indoor_sensor_readings = {"room": 20.0}
     instance.hass.states.get = lambda entity_id: SimpleNamespace(
         last_updated=datetime.now(timezone.utc) - timedelta(
-            hours=5 if entity_id == "sensor.outdoor" else 0),
+            hours=7 if entity_id == "sensor.outdoor" else 0),
     )
     instance.heating_pause = pause.request(pause.HeatingPause(), clock[0], 7200)
     instance.refresh(indoor_temp_c=20.0, indoor_contributing=frozenset({"room"}))

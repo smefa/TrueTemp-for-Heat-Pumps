@@ -29,6 +29,12 @@ class ValidationError(Exception):
     pass
 
 
+def convert_temperature(value, from_unit, to_unit):
+    if from_unit == to_unit:
+        return value
+    return value * 1.8 + 32 if to_unit == "F" else (value - 32) / 1.8
+
+
 @pytest.fixture
 def control():
     path = Path(__file__).parent.parent / "custom_components/truetemp/coordinator.py"
@@ -40,7 +46,7 @@ def control():
         "_cancel_pause_timer", "_async_pause_due",
         "async_pause_heating", "async_resume_heating", "_apply_heating_pause",
         "_async_push_output", "_async_push_heat_curve_offset", "_async_push_indoor_climate",
-        "_clamp_to_entity_range",
+        "_clamp_to_entity_range", "_indoor_climate_step",
     }
     clock = [1000.0]
     timer = Mock(return_value=Mock())
@@ -56,6 +62,8 @@ def control():
         CONF_INDOOR_SENSOR_MAX_AGE_HOURS=const.CONF_INDOOR_SENSOR_MAX_AGE_HOURS,
         CONF_OUTDOOR_TEMP_SENSOR=const.CONF_OUTDOOR_TEMP_SENSOR,
         CONF_OUTDOOR_SENSOR_MAX_AGE_HOURS=const.CONF_OUTDOOR_SENSOR_MAX_AGE_HOURS,
+        DEFAULT_INDOOR_SENSOR_MAX_AGE_HOURS=const.DEFAULT_INDOOR_SENSOR_MAX_AGE_HOURS,
+        DEFAULT_OUTDOOR_SENSOR_MAX_AGE_HOURS=const.DEFAULT_OUTDOOR_SENSOR_MAX_AGE_HOURS,
         OUTPUT_MODE_OUTDOOR_SPOOF=const.OUTPUT_MODE_OUTDOOR_SPOOF,
         OUTPUT_MODE_HEAT_CURVE_OFFSET=const.OUTPUT_MODE_HEAT_CURVE_OFFSET,
         OUTPUT_MODE_INDOOR_CLIMATE=const.OUTPUT_MODE_INDOOR_CLIMATE,
@@ -66,7 +74,10 @@ def control():
         OUTPUT_WRITE_TOLERANCE_C=0.05, ATTR_TEMPERATURE="temperature",
         heating_hard_limit_offset_c=heuristic.heating_hard_limit_offset_c,
         heat_curve_offset_c=heuristic.heat_curve_offset_c,
-        indoor_climate_offset_c=heuristic.indoor_climate_offset_c,
+        indoor_setpoint=heuristic.indoor_setpoint,
+        TemperatureConverter=SimpleNamespace(convert=convert_temperature),
+        UnitOfTemperature=SimpleNamespace(CELSIUS="C", FAHRENHEIT="F"),
+        ATTR_TARGET_TEMP_STEP="target_temp_step",
         _LOGGER=logging.getLogger(__name__),
     )
     body = ast.parse("from __future__ import annotations").body + [
@@ -76,11 +87,11 @@ def control():
     instance = SimpleNamespace(
         heating_pause=pause.HeatingPause(), _pause_adjustment_c=0.0,
         _pause_since_learning=False, _pause_timer_unsub=None,
-        is_active=True, last_update_success=True, comfort_min_c=18.0,
+        is_active=True, output_held=False, last_update_success=True, comfort_min_c=18.0,
         indoor_sensor_readings={"room": 21.0}, indoor_sensor_total_configured=1,
         entry={const.CONF_OUTDOOR_TEMP_SENSOR: "sensor.outdoor"}, hass=SimpleNamespace(
             states=SimpleNamespace(get=lambda _: SimpleNamespace(
-                last_updated=datetime.now(timezone.utc))),
+                last_updated=datetime.now(timezone.utc), attributes={})),
             services=SimpleNamespace(async_call=AsyncMock()),
             config=SimpleNamespace(units=SimpleNamespace(temperature_unit="C")),
         ),
@@ -93,12 +104,13 @@ def control():
         _sync_heat_curve_offset_issues=Mock(), _entity_bounds=lambda *args: (-10, 10),
         _target_number_entity_value=lambda _: None, _output_stale=lambda _: True,
         _last_heat_curve_offset_value_c=None, _last_heat_curve_offset_pushed_at=None,
-        _last_indoor_climate_value_c=None, _last_indoor_climate_pushed_at=None,
+        _last_indoor_climate_value=None, _last_indoor_climate_pushed_at=None,
+        _indoor_setpoint_move=None, indoor_climate_setpoint_c=None,
         _effective_target_c=21.0, indoor_target_c=21.0,
         vacation_result=SimpleNamespace(phase="inactive"),
         price_enabled=False, price_comfort_tier="medium", cold_caution="medium",
         solar_input_enabled=False, wind_input_enabled=False, lookahead_enabled=False,
-        _manual_target_adjustment_c=0.0,
+        _manual_target_adjustment_c=0.0, _price_recovery_adjustment_c=0.0,
     )
     for name in names:
         setattr(instance, name, MethodType(namespace[name], instance))
@@ -174,7 +186,7 @@ def test_unsafe_action_leaves_state_and_timer_unchanged(control, change):
 def test_stale_indoor_sensor_is_rejected_even_when_age_check_disabled(control):
     instance, _, _ = control
     instance.hass.states.get = lambda _: SimpleNamespace(
-        last_updated=datetime.now(timezone.utc) - timedelta(hours=5))
+        last_updated=datetime.now(timezone.utc) - timedelta(hours=7))
     with pytest.raises(ValidationError):
         asyncio.run(instance.async_pause_heating())
 
@@ -183,7 +195,7 @@ def test_stale_outdoor_sensor_is_rejected_even_when_age_check_disabled(control):
     instance, _, _ = control
     instance.hass.states.get = lambda entity_id: SimpleNamespace(
         last_updated=datetime.now(timezone.utc) - timedelta(
-            hours=5 if entity_id == "sensor.outdoor" else 0),
+            hours=7 if entity_id == "sensor.outdoor" else 0),
     )
     with pytest.raises(ValidationError):
         asyncio.run(instance.async_pause_heating())
@@ -210,6 +222,20 @@ def test_outdoor_pause_pushes_warm_value_on_both_channels(control):
     assert "stop requested" in output.reason
     instance._async_push_ohmonwifi.assert_awaited_once_with("pump.local", 25.0)
     instance._async_push_number_entity.assert_awaited_once_with("number.outdoor", 25.0)
+    instance.hass.services.async_call.assert_not_awaited()
+
+
+@pytest.mark.parametrize("mode", [
+    const.OUTPUT_MODE_OUTDOOR_SPOOF, const.OUTPUT_MODE_HEAT_CURVE_OFFSET,
+    const.OUTPUT_MODE_INDOOR_CLIMATE,
+])
+def test_nothing_is_pushed_until_entities_have_restored(control, mode):
+    instance, _, _ = control
+    instance.output_mode = mode
+    instance.output_held = True
+    asyncio.run(instance._async_push_output(result()))
+    instance._async_push_ohmonwifi.assert_not_awaited()
+    instance._async_push_number_entity.assert_not_awaited()
     instance.hass.services.async_call.assert_not_awaited()
 
 
@@ -268,6 +294,87 @@ def test_resume_restores_normal_output_in_each_mode(control, mode):
         assert instance.hass.services.async_call.call_args.args[2]["value"] != -10
     else:
         assert instance.hass.services.async_call.call_args.args[2]["temperature"] > 5
+
+
+def indoor_mode(instance, step=None, unit="C", bounds=(5, 30)):
+    instance.output_mode = const.OUTPUT_MODE_INDOOR_CLIMATE
+    instance._entity_bounds = lambda *args: bounds
+    instance.hass.config.units.temperature_unit = unit
+    attributes = {} if step is None else {"target_temp_step": step}
+    instance.hass.states.get = lambda _: SimpleNamespace(attributes=attributes)
+
+
+def pushed_temperature(instance):
+    return instance.hass.services.async_call.call_args.args[2]["temperature"]
+
+
+@pytest.mark.parametrize("step, expected", [(None, 19.5), (0.5, 19.5), (1, 20.0), (0.1, 19.3)])
+def test_indoor_price_brake_uses_entity_step(control, step, expected):
+    instance, _, _ = control
+    indoor_mode(instance, step)
+    asyncio.run(instance._async_push_output(replace(result(), price_shift_applied_c=1.7)))
+    assert pushed_temperature(instance) == pytest.approx(expected)
+    assert instance.indoor_climate_setpoint_c == pytest.approx(expected)
+
+
+def test_indoor_precharge_raises_setpoint(control):
+    instance, _, _ = control
+    indoor_mode(instance)
+    asyncio.run(instance._async_push_output(replace(result(), price_shift_applied_c=-1.0)))
+    assert pushed_temperature(instance) == 22.0
+
+
+def test_indoor_ignores_learned_and_weather_terms(control):
+    instance, _, _ = control
+    indoor_mode(instance)
+    output = replace(result(), compensated_outdoor_temp_c=-8.0, learned_offset_c=-8.0)
+    asyncio.run(instance._async_push_output(output))
+    assert pushed_temperature(instance) == 21.0
+
+
+def test_indoor_off_sends_target_without_price_move(control):
+    instance, _, _ = control
+    indoor_mode(instance)
+    instance.is_active = False
+    asyncio.run(instance._async_push_output(replace(result(), price_shift_applied_c=1.7)))
+    assert pushed_temperature(instance) == 21.0
+
+
+def test_indoor_fahrenheit_converts_target_and_move(control):
+    instance, _, _ = control
+    indoor_mode(instance, unit="F", bounds=(40, 90))
+    # 21 C = 69.8 F -> 70; a 1.7 C brake = 3.06 F -> 3 whole steps of 1 F.
+    asyncio.run(instance._async_push_output(replace(result(), price_shift_applied_c=1.7)))
+    assert pushed_temperature(instance) == 67.0
+    assert instance.indoor_climate_setpoint_c == pytest.approx((67 - 32) / 1.8)
+
+
+def test_indoor_unchanged_setpoint_is_not_rewritten(control):
+    instance, _, _ = control
+    indoor_mode(instance)
+    instance._output_stale = lambda _: False
+    asyncio.run(instance._async_push_output(replace(result(), price_shift_applied_c=1.2)))
+    asyncio.run(instance._async_push_output(replace(result(), price_shift_applied_c=1.4)))
+    assert instance.hass.services.async_call.await_count == 1
+
+
+def test_indoor_one_step_on_fine_entity_is_written(control):
+    instance, _, _ = control
+    indoor_mode(instance, step=0.1)
+    instance._output_stale = lambda _: False
+    asyncio.run(instance._async_push_output(replace(result(), price_shift_applied_c=0.7)))
+    asyncio.run(instance._async_push_output(replace(result(), price_shift_applied_c=0.85)))
+    assert instance.hass.services.async_call.await_count == 2
+    assert pushed_temperature(instance) == pytest.approx(20.2)
+
+
+def test_indoor_hard_limit_lands_on_a_step(control):
+    instance, _, _ = control
+    indoor_mode(instance, unit="F", bounds=(40, 90))
+    output = replace(result(), heating_hard_limit_engaged=True)
+    asyncio.run(instance._async_push_output(output))
+    drop_f = -heuristic.heating_hard_limit_offset_c(invert=False) * 1.8
+    assert pushed_temperature(instance) == 70 - int(drop_f)
 
 
 def test_recovery_uses_existing_response_without_stacking_manual_assistance(control):

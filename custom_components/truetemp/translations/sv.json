@@ -76,23 +76,48 @@
         "description": "Att byta inomhusgivare innebär att inlärningen börjar om för det nya rummet.",
         "data": {
           "indoor_temp_sensor": "Inomhustemperaturgivare",
-          "indoor_temp_sensors_extra": "Extra inomhusgivare",
-          "indoor_aggregation": "Hur flera givare kombineras",
           "outdoor_temp_sensor": "Utomhustemperaturgivare",
-          "indoor_sensor_max_age_hours": "Betrakta inomhusgivare som felaktig efter (timmar)",
-          "outdoor_sensor_max_age_hours": "Betrakta utomhusgivaren som felaktig efter (timmar)",
           "heating_type": "Hur värmen kommer in i rummet",
           "enable_data_logging": "Håll en detaljerad lokal logg"
         },
         "data_description": {
-          "indoor_temp_sensor": "Välj en givare i ett rum du faktiskt vistas i, undan direkt sol och drag. Det här är zonens primära givare — dess identitet, och, om extra givare sätts nedan, den enda medlemmen i genomsnittet som aldrig faller bort. Allt lärs in från den kombinerade avläsningen, så ett skafferi eller en källare lär den fel hus.",
-          "indoor_temp_sensors_extra": "Valfritt, upp till fyra till. Kombineras med givaren ovan med hjälp av läget nedan — användbart för ett hus där ett rum genomgående är kallare än resten, eller för att förhindra att en enskild givares störningar tolkas som en verklig temperaturändring.",
-          "indoor_aggregation": "Genomsnitt tar medelvärdet av alla givare som rapporterar. Lägst värmer till det kallaste rummet — huset lägger sig med varje annat rum över målet, och prisbesparingens golv skyddar då det kallaste rummet i stället för det genomsnittliga. Högst slutar värma när det varmaste rummet är bekvämt — kallare rum hamnar under målet, så använd med försiktighet. Spelar bara roll när extra givare har lagts till ovan.",
+          "indoor_temp_sensor": "Välj en givare i ett rum du faktiskt vistas i, undan direkt sol och drag. Det här är zonens primära givare — dess identitet, och, om extra givare sätts under Avancerat, den enda medlemmen i genomsnittet som aldrig faller bort. Allt lärs in från den kombinerade avläsningen, så ett skafferi eller en källare lär den fel hus.",
           "outdoor_temp_sensor": "En riktig utomhusgivare om du har en — den är oftast mer exakt än en väderleksuppskattning.",
-          "indoor_sensor_max_age_hours": "Om en inomhusgivare inte har rapporterat på så här många timmar betraktas den som otillgänglig, och TrueTemp behåller sin inlärda offset i stället för att lita på ett fruset värde. 0 stänger av kontrollen. En givare som fortsätter rapportera samma värde räknas som levande; bara en som slutat rapportera utlöser detta.",
-          "outdoor_sensor_max_age_hours": "Om utomhusgivaren inte har rapporterat på så här många timmar betraktas den som felaktig, och OhmOnWifi-enheten går tillbaka till den riktiga externa givaren. 0 stänger av kontrollen. En givare som fortsätter rapportera samma värde räknas som levande; bara en som slutat rapportera utlöser detta.",
           "heating_type": "Används bara de första dagarna. Efter det har TrueTemp mätt hur snabbt ditt hus reagerar och slutar förlita sig på detta svar.",
           "enable_data_logging": "Skriver en rad per cykel till en fil i din config-mapp. Inget lämnar din maskin. Användbart om du någon gång vill kontrollera hur väl den har presterat."
+        },
+        "sections": {
+          "advanced": {
+            "name": "Avancerat",
+            "description": "Extra inomhusgivare, valfria signaler från värmepumpen och tidsgränser för inomhus- och utomhusgivaren. De flesta hem kan lämna detta orört.",
+            "data": {
+              "indoor_temp_sensors_extra": "Extra inomhusgivare",
+              "indoor_aggregation": "Hur flera givare kombineras",
+              "indoor_sensor_max_age_hours": "Betrakta inomhusgivare som felaktig efter (timmar)",
+              "outdoor_sensor_max_age_hours": "Betrakta utomhusgivaren som felaktig efter (timmar)",
+              "heat_pump_power_entity": "Värmepumpens effekt",
+              "backup_heat_entity": "Tillsatsvärme",
+              "pump_mode_entity": "Värmepumpens läge"
+            },
+            "data_description": {
+              "indoor_temp_sensors_extra": "Valfritt, upp till fyra till. Kombineras med den primära inomhusgivaren med hjälp av läget nedan — användbart för ett hus där ett rum genomgående är kallare än resten, eller för att förhindra att en enskild givares störningar tolkas som en verklig temperaturändring.",
+              "indoor_aggregation": "Genomsnitt tar medelvärdet av alla givare som rapporterar. Lägst värmer till det kallaste rummet — huset lägger sig med varje annat rum över målet, och prisbesparingens golv skyddar då det kallaste rummet i stället för det genomsnittliga. Högst slutar värma när det varmaste rummet är bekvämt — kallare rum hamnar under målet, så använd med försiktighet. Spelar bara roll när extra givare har lagts till ovan.",
+              "indoor_sensor_max_age_hours": "Om en inomhusgivare inte har rapporterat på så här många timmar betraktas den som otillgänglig, och TrueTemp behåller sin inlärda offset i stället för att lita på ett fruset värde. 0 stänger av kontrollen. En givare som fortsätter rapportera samma värde räknas som levande; bara en som slutat rapportera utlöser detta.",
+              "outdoor_sensor_max_age_hours": "Om utomhusgivaren inte har rapporterat på så här många timmar betraktas den som felaktig, och OhmOnWifi-enheten går tillbaka till den riktiga externa givaren. 0 stänger av kontrollen. En givare som fortsätter rapportera samma värde räknas som levande; bara en som slutat rapportera utlöser detta.",
+              "heat_pump_power_entity": "Valfritt. En effektgivare i W eller kW, eller en energimätare i kWh (effekten räknas fram ur den). Loggas bara än så länge, för att lära sig hur din pump beter sig; den ändrar inte värmen ännu.",
+              "backup_heat_entity": "Valfritt. Något som visar när elpatronen eller tillsatsvärmen går: en på/av-givare eller brytare, eller ett tal som kW, steg eller procent där över 0 betyder på. Loggas bara än så länge.",
+              "pump_mode_entity": "Valfritt. En givare som säger vad pumpen gör, till exempel prioritet eller driftläge, eller en ventil som växlar till varmvatten. På nästa sida väljer du vilka av dess lägen som betyder uppvärmning av huset, varmvatten och avfrostning. Loggas bara än så länge."
+            }
+          }
+        }
+      },
+      "settings_pump_mode": {
+        "title": "Värmepumpens läge",
+        "description": "Välj vilka lägen hos {entity} som betyder att pumpen värmer huset, gör varmvatten eller avfrostar. Alla andra lägen loggas som \"övrigt\" (till exempel av, pool eller kyla). Lämna uppvärmning tom om entiteten bara visar varmvatten eller avfrostning. Saknas ett läge i listan, skriv det exakt som Home Assistant visar det.",
+        "data": {
+          "heating_states": "Lägen som betyder uppvärmning av huset",
+          "hot_water_states": "Lägen som betyder varmvatten",
+          "defrost_states": "Lägen som betyder avfrostning"
         }
       },
       "sources": {

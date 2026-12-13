@@ -75,8 +75,8 @@ class _LiveSelect(TrueTempEntity, SelectEntity, RestoreEntity):
         if restored in self._attr_options:
             setattr(self.coordinator, self._field, restored)
         # The coordinator's first refresh ran before this entity existed to
-        # restore anything, on default-derived values that may already have
-        # been pushed to hardware. Request a fresh cycle now rather than
+        # restore anything, on default-derived values (shown, but held back
+        # from the pump by `output_held`). Request a fresh cycle now rather than
         # waiting up to a full update interval for the restored value to
         # reach the output.
         await self.coordinator.async_request_refresh()

@@ -30,6 +30,7 @@ holiday = load("holiday")
 lag = load("lag")
 learner = load("learner")
 target_recovery = load("target_recovery")
+price_recovery = load("price_recovery")
 excess_heat = load("excess_heat")
 heating_pause = load("heating_pause")
 
@@ -102,6 +103,7 @@ def run(
     return_state: bool = False,
     on_output=None,
     manual_recovery: bool = False,
+    price_recovery_enabled: bool = False,
 ):
     """Drive the full loop and return (trace, final learner result, final output).
 
@@ -146,6 +148,7 @@ def run(
     result = None
     output = None
     lag_result = None
+    price_state = price_recovery.PriceRecovery()
     recovery_state = target_recovery.TargetRecovery(
         target_c if target_at is None else target_at(0)
     )
@@ -173,6 +176,19 @@ def run(
                 rise_hours=lag_result.rise_hours,
             )
 
+        price_adjustment_c = 0.0
+        if price_recovery_enabled:
+            price_state, price_adjustment_c = price_recovery.resolve(
+                price_state,
+                now_s=now,
+                shift_c=previous_output.price_shift_applied_c if previous_output else 0.0,
+                target_c=current_target,
+                indoor_temp_c=indoor,
+                indoor_available=True,
+                enabled=is_active and not manual_adjustment_c,
+                rise_hours=lag_result.rise_hours,
+            )
+
         price, forecast = (None, None) if price_at is None else price_at(i)
 
         learner_state, result = learner.step(
@@ -195,6 +211,10 @@ def run(
                     manual_adjustment_c
                     or (previous_output and previous_output.manual_target_adjustment_c)
                 ),
+                price_recovery=bool(
+                    price_recovery.holding(price_state)
+                    or (previous_output and previous_output.price_recovery_adjustment_c)
+                ),
             ),
         )
 
@@ -208,6 +228,7 @@ def run(
             enable_wind_input=False,
             spoof_per_indoor_c=learner.SPOOF_PER_INDOOR_C,
             manual_target_adjustment_c=manual_adjustment_c * learner.SPOOF_PER_INDOOR_C,
+            price_recovery_adjustment_c=price_adjustment_c * learner.SPOOF_PER_INDOOR_C,
         )
         params.update(params_overrides or {})
 
@@ -525,6 +546,57 @@ class TestPriceInteraction:
         # The floor bounds the *setpoint*; allow the plant a little undershoot
         # below it while coasting, but nothing like an unbounded drift.
         assert min(t[0] for t in trace) > 19.0
+
+    @staticmethod
+    def _fixed_block(start: int, width: int):
+        """One expensive block on a fixed clock, so it stays expensive in the
+        rolling forecast until it really ends (unlike `_spike_schedule`)."""
+
+        def price_of(step: float) -> float:
+            return 5.0 if start <= step < start + width else 1.0
+
+        def at(i: int):
+            forecast = tuple(
+                (float(h), price_of(i + h / STEP_HOURS)) for h in range(24)
+            )
+            return price_of(i), forecast
+
+        return at
+
+    @pytest.mark.parametrize("delay_steps, inertia", [(4, 0.15), (8, 0.06)])
+    def test_recovery_after_a_long_brake_protects_the_table(self, delay_steps, inertia):
+        """A 10 h brake leaves the rooms low. Closing that known gap with the
+        bounded recovery, not the integrator, keeps the holding offset intact
+        and brings the rooms back with less overshoot."""
+        settle = House(curve_error_c=-2.0, delay_steps=delay_steps, inertia=inertia)
+        _, settled, _, learned, lagged, now = run(settle, 900, return_state=True)
+        runs = {}
+        for assisted in (False, True):
+            outputs = []
+            trace, _, _ = run(
+                House(curve_error_c=-2.0, indoor_c=settle.indoor_c,
+                      delay_steps=delay_steps, inertia=inertia),
+                300,
+                price_at=self._fixed_block(start=40, width=40),
+                learner_state=learned, lag_state=lagged, now=now,
+                on_output=outputs.append,
+                price_recovery_enabled=assisted,
+            )
+            end = max(i for i, output in enumerate(outputs) if output.price_braking) + 1
+            drift = max(abs(hold - settled.hold_offset_c) for _, _, hold in trace[end:])
+            runs[assisted] = trace, outputs, end, drift
+
+        trace, outputs, end, drift = runs[True]
+        plain_trace, _, plain_end, plain_drift = runs[False]
+        assert end == plain_end
+        assert min(indoor for indoor, _, _ in trace[40:end]) < 20.0
+        assert any(output.price_recovery_adjustment_c < 0 for output in outputs[end:])
+        assert all(abs(output.price_recovery_adjustment_c) <= 2.0 for output in outputs)
+        assert drift < 0.7
+        assert drift < plain_drift - 0.5
+        assert max(t[0] for t in trace[end:]) < max(t[0] for t in plain_trace[end:])
+        assert outputs[-1].price_recovery_adjustment_c == 0.0
+        assert trace[-1][0] == pytest.approx(21.0, abs=0.15)
 
     def test_no_price_braking_when_it_is_far_too_cold(self):
         house = House(curve_error_c=-2.0)

@@ -72,13 +72,11 @@ from .heuristic import (
     HeuristicResult,
     heat_curve_offset_c,
     heating_hard_limit_offset_c,
-    indoor_climate_offset_c,
 )
 from .holiday import HOLIDAY_PHASES
 from .learner import (
     FREEZE_REASON_COMPENSATION_OFF,
     FREEZE_REASON_NO_ELAPSED_TIME,
-    SPOOF_PER_INDOOR_C,
     bin_centre,
     bin_label,
     shared_weight,
@@ -178,6 +176,12 @@ class CompensatedOutdoorTempSensor(TrueTempEntity, SensorEntity):
 
     Reports unavailable only in OUTPUT_MODE_INDOOR_CLIMATE, where neither the
     outdoor spoof nor the offset path is in use.
+
+    `offset_forecast` holds the next 48 hours of `compensated - raw`, hourly,
+    for planners such as EMHASS that add it to their own weather forecast
+    (see shift_forecast.py). Price counts until `offset_price_until`. HA
+    converts the state to the displayed unit but never attributes, so the
+    offsets are converted here to match: a difference, so x1.8 and no +32.
     """
 
     _attr_translation_key = "compensated_outdoor_temperature"
@@ -185,6 +189,10 @@ class CompensatedOutdoorTempSensor(TrueTempEntity, SensorEntity):
     _attr_device_class = SensorDeviceClass.TEMPERATURE
     _attr_native_unit_of_measurement = UnitOfTemperature.CELSIUS
     _attr_state_class = SensorStateClass.MEASUREMENT
+    # Recomputed every hour: read it live, don't record it.
+    _unrecorded_attributes = frozenset(
+        {"offset_forecast", "offset_price_until", "offset_forecast_updated_at"}
+    )
 
     def __init__(
         self,
@@ -209,6 +217,28 @@ class CompensatedOutdoorTempSensor(TrueTempEntity, SensorEntity):
         if not self.coordinator.is_active:
             return result.raw_outdoor_temp_c
         return result.compensated_outdoor_temp_c
+
+    @property
+    def extra_state_attributes(self) -> dict:
+        coordinator = self.coordinator
+        scale = 1.8 if self.unit_of_measurement == UnitOfTemperature.FAHRENHEIT else 1.0
+        price_until = coordinator.offset_forecast_price_until
+        updated_at = coordinator.offset_forecast_updated_at
+        return {
+            "offset_forecast": [
+                {
+                    "datetime": dt_util.as_local(start).isoformat(),
+                    "offset": round(offset * scale, 2) + 0.0,
+                }
+                for start, offset in coordinator.offset_forecast
+            ],
+            "offset_price_until": (
+                None if price_until is None else price_until.isoformat()
+            ),
+            "offset_forecast_updated_at": (
+                None if updated_at is None else updated_at.isoformat()
+            ),
+        }
 
 
 class HeatPumpOffsetSensor(TrueTempEntity, SensorEntity):
@@ -265,8 +295,8 @@ class HeatPumpOffsetSensor(TrueTempEntity, SensorEntity):
 class IndoorClimateTargetSensor(TrueTempEntity, SensorEntity):
     """The output for OUTPUT_MODE_INDOOR_CLIMATE: the target temperature
     written to a room-sensor climate entity, mirroring exactly what
-    `_async_push_indoor_climate` sends — the occupant's own effective target
-    while compensation is off.
+    `_async_push_indoor_climate` sends — the occupant's own target while
+    compensation is off.
 
     Reports unavailable outside OUTPUT_MODE_INDOOR_CLIMATE. In that mode the
     compensated-outdoor and heat-pump-offset sensors are hidden; this is the
@@ -296,24 +326,11 @@ class IndoorClimateTargetSensor(TrueTempEntity, SensorEntity):
 
     @property
     def native_value(self) -> float | None:
-        result: HeuristicResult | None = self.coordinator.data
-        if result is None:
-            return None
-        if not self.coordinator.is_active:
-            return result.effective_indoor_target_c
-        if result.heating_hard_limit_engaged:
-            # Same fixed value `_async_push_indoor_climate` sends while the
-            # hard limit holds — see that method's docstring. Falling through
-            # to the raw-derived formula below would flap this sensor even
-            # though the pump itself now gets a stable number.
-            return result.effective_indoor_target_c + heating_hard_limit_offset_c(
-                invert=False
-            )
-        return result.effective_indoor_target_c + indoor_climate_offset_c(
-            result.compensated_outdoor_temp_c,
-            result.raw_outdoor_temp_c,
-            SPOOF_PER_INDOOR_C,
-        )
+        # Worked out once per cycle by the push itself (target, price move,
+        # step rounding, clamping), so this can never drift from what the
+        # entity is actually sent.
+        value = self.coordinator.indoor_climate_setpoint_c
+        return None if value is None else round(value, 2)
 
 
 class LearnedOffsetSensor(TrueTempEntity, SensorEntity):
@@ -690,26 +707,32 @@ class StatusSensor(TrueTempEntity, SensorEntity):
                 }
             )
 
-        # --- Daily pattern (shadow only, never applied) ------------------------
+        # --- Daily pattern ------------------------------------------------
         pattern = self.coordinator.daily_pattern_result
         if pattern is not None:
             attrs.update(
                 {
-                    "daily_pattern_status": pattern.reason,
-                    "daily_pattern_shadow_offset_c": round(pattern.shadow_offset_c, 2),
-                    "daily_pattern_consistent_hours": pattern.confident_hours,
-                    "daily_pattern_potential_improvement_pct": (
-                        None
-                        if pattern.potential_improvement_pct is None
-                        else round(pattern.potential_improvement_pct, 1)
+                    "daily_pattern_status": (
+                        "Not used right now; " + pattern.reason
+                        if result is not None
+                        and pattern.offset_c != 0.0
+                        and result.daily_pattern_c == 0.0
+                        else pattern.reason
                     ),
-                    # Warmth by hour, positive meaning usually too warm then;
-                    # None for an hour not seen yet.
-                    "daily_pattern_by_hour_c": [
-                        None if v is None else round(v, 2) for v in pattern.shape_c
-                    ],
+                    "daily_pattern_days_learned": pattern.days_learned,
+                    "daily_pattern_brakes": pattern.brakes,
+                    # Offset per hour, midnight first, filed under the hour
+                    # the room shows the error; positive means less heat.
+                    "daily_pattern_weekday_c": [round(v, 2) for v in pattern.weekday_c],
+                    "daily_pattern_weekend_c": [round(v, 2) for v in pattern.weekend_c],
                 }
             )
+
+        # --- Heat pump signals (read and logged only) -------------------------
+        # Only the fields that have a value, so nothing appears unless the
+        # user picked a heat pump entity under Settings > Advanced.
+        for key, value in self.coordinator.heat_pump_reading.as_record().items():
+            attrs[f"heat_pump_{key}"] = value
 
         # --- Plumbing --------------------------------------------------------
         attrs["data_logging_enabled"] = self.coordinator.data_logging_enabled

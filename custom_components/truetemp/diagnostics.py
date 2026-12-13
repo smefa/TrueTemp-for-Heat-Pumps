@@ -53,11 +53,11 @@ from .const import (
     DIAGNOSTICS_HISTORY_DAYS,
 )
 from .daily_pattern import (
-    CONFIDENCE_Z,
-    FF_CAP_C,
-    FF_GAIN,
-    MEMORY_DAYS,
-    MIN_DAYS,
+    BRAKE_RATIO,
+    CAP_C as DAILY_PATTERN_CAP_C,
+    GAIN as DAILY_PATTERN_GAIN,
+    MIN_DAY_HOURS,
+    SEED_GAIN,
     to_dict as daily_pattern_to_dict,
 )
 from .data_logger import async_read_recent_records
@@ -149,6 +149,11 @@ async def async_get_config_entry_diagnostics(
             "configured": coordinator.indoor_sensor_total_configured,
             "readings": dict(coordinator.indoor_sensor_readings),
         },
+        # Optional heat pump signals, read and logged only — see heat_pump.py.
+        "heat_pump": {
+            "entities": coordinator.heat_pump_entity_ids(),
+            "reading": coordinator.heat_pump_reading.as_record(),
+        },
         "learner": {
             "latest": asdict(learner) if learner is not None else None,
             "total_samples": coordinator.learner_state.total_samples,
@@ -207,7 +212,6 @@ async def async_get_config_entry_diagnostics(
             "readings": [asdict(r) for r in coordinator.lag_state.readings],
             "fallback_minutes": fallback_minutes(coordinator.heating_type),
         },
-        # Shadow only: learned and scored, never added to the output.
         "daily_pattern": {
             "latest": (
                 asdict(coordinator.daily_pattern_result)
@@ -235,11 +239,11 @@ async def async_get_config_entry_diagnostics(
             "lag_min_response_c": MIN_RESPONSE_C,
             "lag_response_fraction": RESPONSE_FRACTION,
             "lag_target_step_c": TARGET_STEP_C,
-            "daily_pattern_memory_days": MEMORY_DAYS,
-            "daily_pattern_min_days": MIN_DAYS,
-            "daily_pattern_confidence_z": CONFIDENCE_Z,
-            "daily_pattern_gain": FF_GAIN,
-            "daily_pattern_cap_c": FF_CAP_C,
+            "daily_pattern_gain": DAILY_PATTERN_GAIN,
+            "daily_pattern_cap_c": DAILY_PATTERN_CAP_C,
+            "daily_pattern_min_day_hours": MIN_DAY_HOURS,
+            "daily_pattern_brake_ratio": BRAKE_RATIO,
+            "daily_pattern_seed_gain": SEED_GAIN,
             "price_tier": asdict(tier),
             "price_tiers": {name: asdict(t) for name, t in PRICE_TIERS.items()},
             "cold_caution": asdict(caution),

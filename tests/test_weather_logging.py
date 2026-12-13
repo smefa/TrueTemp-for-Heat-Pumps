@@ -32,6 +32,7 @@ def build_record():
         entry=SimpleNamespace(entry_id="zone"),
         _learner_stepped=False, indoor_sensor_readings={"sensor.room": 21.0},
         indoor_aggregation_mode="lowest", outdoor_guard_result=None, is_active=True,
+        heat_pump_reading=SimpleNamespace(as_record=lambda: {}),
         output_mode="heat_curve_offset", vacation_armed=False, vacation_result=None,
         active_plan_id=None, heating_pause=SimpleNamespace(
             learning_frozen=lambda _: False, release_reason=None,
@@ -105,8 +106,7 @@ def test_coordinator_forecast_offsets_preserve_coverage_for_diagnostics(start_mi
 def test_weather_logging_preserves_daily_pattern_and_response_time_data(build_record):
     instance, build = build_record
     instance.daily_pattern_result = SimpleNamespace(
-        shadow_offset_c=0.4, shadow_offset_uncapped_c=0.4, lead_hour=20.5,
-        confident_hours=12, potential_improvement_pct=8.0,
+        target_hour=20.5, weekend=False, days_learned=12, brakes=1,
     )
     instance.lag_result = SimpleNamespace(
         rise_minutes=150.0, fall_minutes=120.0, rise_measured=True,
@@ -116,11 +116,11 @@ def test_weather_logging_preserves_daily_pattern_and_response_time_data(build_re
         make_inputs(outdoor_forecast=instance._last_outdoor_forecast), lookahead_params(),
     )
     record = build(instance, result)
-    assert record["pattern_shadow_offset_c"] == 0.4
-    assert record["pattern_shadow_offset_uncapped_c"] == 0.4
-    assert record["pattern_lead_hour"] == 20.5
-    assert record["pattern_consistent_hours"] == 12
-    assert record["pattern_potential_improvement_pct"] == 8.0
+    assert record["daily_pattern_c"] == result.daily_pattern_c
+    assert record["pattern_target_hour"] == 20.5
+    assert record["pattern_weekend"] is False
+    assert record["pattern_days_learned"] == 12
+    assert record["pattern_brakes"] == 1
     assert record["lag_rise_minutes"] == 150.0
     assert record["lag_fall_minutes"] == 120.0
     assert record["lag_rise_measured"] is True
