@@ -3,7 +3,7 @@
 This is the detailed, developer-facing reference: the control algorithm, what
 gets learned and how, and the project history. For an overview of what the
 integration does and how to install it, see the main [README](../README.md)
-(Swedish) or the [English README](../README.en.md).
+(English) or the [Swedish README](../README.sv.md).
 
 ---
 
@@ -74,6 +74,25 @@ sensor suppresses it without extending the deadline. Another target change repla
 the pending recovery. Recovery is not restored after a restart. Local data logs
 include `manual_target_adjustment_c` in outdoor-spoof degrees.
 
+### Recovery after price braking
+
+A price brake deliberately lets the rooms fall below target, and a precharge
+lets them rise above it. When the shift ends, the same bounded assistance as a
+manual target change brings them back: more heat after braking, less after
+precharging. Because heat reaches the rooms with a delay, the gap may only
+appear after the shift has ended, so for one measured rise time a gap of more
+than 0.1 C in the shift's direction still starts assistance. It follows the
+remaining gap, is capped at 2 C indoor-equivalent, stops within 0.1 C of target
+or at a deadline of twice the rise time (2-6 hours) after the shift ended, and
+is cancelled by a new brake or precharge.
+
+The learner takes no steps and the daily pattern collects no samples while
+recovery is watching or assisting, so the gap left by a known price decision is
+not learned as a model error. Only a brake or precharge that actually reached
+the pump counts. Manual target assistance, vacation, heating pauses, excess heat
+and the outdoor heating cutoff take precedence. Recovery is not restored after a restart. Local data logs
+include `price_recovery_adjustment_c` in outdoor-spoof degrees.
+
 ### It learns something in both states
 
 Integral action only works while its output is actually applied — you cannot
@@ -129,23 +148,41 @@ the heating type clears the readings, since they described a different house.
 The remaining limit is that closed-loop data is imperfect; the clean-window
 rule, the blend and the floor are mitigations, not a cure.
 
-### It watches for a daily pattern (shadow mode)
+### It learns the daily pattern
 
 Feedback is always late for something that happens at the same clock time
-every day, such as an evening that is usually too warm. TrueTemp learns the
-room's typical warmth for each hour of the day (local time) from the steps the
-learner itself learns from, so pauses, price braking, pre-ramps and sun are
-left out. A slow three-day average is removed first and the 24 hours are
-centred, so the pattern only describes the shape of the day; the overall level
-stays the learner's job. Each hour forgets on a two-week horizon and is trusted
-only after seven days of samples and when its shape is clearly larger than its
-own day-to-day scatter. A house without a daily rhythm never trusts any hour.
+every day, such as an evening that is usually too warm. TrueTemp keeps two
+tables of 24 hourly offsets, one for Monday to Friday and one for Saturday and
+Sunday. There is no setting; a house without a daily rhythm learns slots near
+zero.
 
-This is shadow mode: nothing is added to the output. TrueTemp reports the
-offset it *would* add now, aimed at the hour the heat would arrive (now plus
-the response time), capped at ±2.0 °C, and scores how much of the room's
-swing around its own level the pattern would have removed. The score assumes
-perfect timing, so it is an upper bound. It is cleared by
+**Learning, once a day.** Every step the learner learns from while
+compensation is on adds the room's warmth (indoor minus target) to the current
+day, so pauses, price braking, pre-ramps, sun and the off-mode preview are left
+out. It also waits until the outdoor bands the learned offset is blended from
+have at least 100 measured samples each (the ✓ in the card's table), so a band
+still settling is not mistaken for a daily rhythm. When the next day starts, the finished day is used only if at least 20
+hours have two or more samples. Each hour's warmth minus the day's mean warmth
+is added to that day's table at a gain of 0.2, so a single odd day moves it
+little and a habit builds up over a week or two. The table then gets centred
+(it adds nothing over a whole day, so it cannot fight the learner's level) and
+capped at ±1.0 °C per slot. Nothing fades: a pattern that goes away is walked
+back by the errors it causes. Until the weekend has a day of its own, it uses
+the weekday table.
+
+**Acting, one response time early.** Each slot is filed under the hour the
+room shows the error. The offset added now is the slot for now plus the
+response time ("Responds in"), interpolated between hours and taken from that
+moment's table, so the change lands on the hour that needs it. Positive means
+less heat. It is added next to the learned offset and is left out under the
+hard limit and the excess-heat pause.
+
+**Safety brake.** The size of each day's swing is averaged over a week. If that
+average grows to more than 1.5 times the best average seen plus 0.03 °C, both
+tables are halved. `daily_pattern_brakes` counts how often that happened.
+
+A house upgraded from the older shadow version starts with both tables seeded
+from the shadow's learned shape at half strength. The pattern is cleared by
 `truetemp.reset_learning` and kept by `truetemp.reset_response_time`.
 
 ### It knows when the pump has run out
@@ -226,8 +263,14 @@ still just as cautious on day one.
 All under **Configure**, all skippable:
 
 - **Extra indoor sensors** — up to four more (five total), combined with the
-  primary using `indoor_aggregation`. See
-  [Multiple indoor sensors](#multiple-indoor-sensors).
+  primary using `indoor_aggregation`. In **Settings**, under the collapsed
+  **Advanced** group. See [Multiple indoor sensors](#multiple-indoor-sensors).
+- **Sensor timeouts** — how many hours without a report before the indoor
+  or outdoor sensor counts as failed. Default 6 for both; 0 switches the check off.
+  Also under **Settings → Advanced**.
+- **Heat pump signals** — power, backup heat and pump mode, also under
+  **Settings → Advanced**. Read and logged only for now. See
+  [Heat pump signals](#heat-pump-signals).
 - **Sun and wind** — needs a weather entity. Each can be switched off
   separately, and both should be, unless your house actually meets the
   condition below. See [When to enable sun and wind](#when-to-enable-sun-and-wind).
@@ -245,6 +288,93 @@ All under **Configure**, all skippable:
   device gives it one — see the main README for why.
 - **Detailed local logging** — one line per cycle to a file in your config
   folder. Nothing leaves your machine.
+
+### Outdoor temperature filtering (NIBE and other brands)
+
+NIBE pumps compute the calculated supply temperature (register 43009) from
+the *averaged* outdoor temperature (40067), not the current BT1 reading
+(40004). The averaging window is **Filtering time** (menu 4.9.2, register
+47377). Measured on an F1255 with a 1 h filter: over 34 hours, 43009 never
+stepped on a change in 40004, and its non-offset steps landed exactly on
+changes in 40067, which ran about 1 °C behind the real temperature during a
+morning warm-up.
+
+A long filter therefore delays the pump's response to TrueTemp in every
+output mode. With outdoor-sensor spoofing the spoofed value itself is
+averaged, and with heat-curve offset the curve underneath the offset lags
+the real weather. TrueTemp already models the house's thermal lag, so the
+pump's filter only adds a second, unmeasured delay. Use **0 h** with
+outdoor-sensor spoofing and **at most 1 h** with heat-curve offset. The same
+average also drives the pump's auto-mode thresholds (stop heating, stop
+additional heat), so a very short filter can make heating start and stop
+more readily around the stop-heating temperature in spring and autumn.
+
+Other brands often have an equivalent setting, under names such as outdoor
+temperature filter, damping, averaging time or building inertia/time
+constant. Check the manual for whether the heat curve uses a filtered
+outdoor value, and if so shorten it by the same rule.
+
+### Heat pump signals
+
+Three optional entities under **Settings → Advanced**. Each one is read and
+logged only: nothing in the control loop uses them yet. They exist to collect
+the data for later work on backup heat, hot water and defrost (keeping those
+periods out of learning first).
+
+Pumps report these facts in very different shapes, so TrueTemp asks for kinds
+of signal rather than one vendor's entities:
+
+- **Heat pump power** (`heat_pump_power_entity`) — a power sensor in W, kW or
+  MW, or an energy counter in Wh, kWh or MWh. For a counter, the power is the
+  average rate over the last 5–15 minutes. A sensor with no unit is ignored
+  rather than guessed, since W and kW differ by 1000×.
+- **Backup heat** (`backup_heat_entity`) — on/off (binary sensor, switch, or a
+  state like `on`, `active`, `idle`, `blocked`), or a number where above 0
+  means on. A
+  kW or W value is also kept as backup power; a percentage or step only says
+  on/off.
+- **Heat pump mode** (`pump_mode_entity`) — any entity whose states say what
+  the pump is doing: a priority or operating mode, or a valve that switches
+  to hot water. After saving, a second page asks which of its states mean
+  heating the house (`heating_states`), hot water (`hot_water_states`) and
+  defrost (`defrost_states`). It lists the entity's own options when it has
+  them; otherwise type the state exactly as Home Assistant shows it. Any other
+  state is `other`; with heating mapped, that means the pump is not heating
+  the house (off, pool, cooling, ...). Leave heating empty for an entity that
+  only shows hot water or defrost, such as a valve.
+
+The normalised reading appears on `sensor.<name>_status` as
+`heat_pump_power_kw`, `heat_pump_backup_active`, `heat_pump_backup_kw` and
+`heat_pump_mode` (only the ones with a value), in diagnostics under
+`heat_pump`, and in the data log (see
+[Local history logging](#local-history-logging)).
+
+### Indoor-climate output mode
+
+A room-sensor `climate` entity (a pump's room unit, an air-to-air unit, a TRV
+or a plain thermostat) already holds the room at its own setpoint, and many
+of them do it close to on/off. So in this mode TrueTemp acts as a scheduler,
+not a second controller on the same room:
+
+- **Normally** the setpoint is your target (the vacation target while a
+  vacation plan is active).
+- **During a price brake** it is lowered by the sag the price setting allows
+  right now; **during a pre-charge** it is raised by the pre-charge amount.
+  The thermostat switches off (or on) and then holds the new level, so the
+  room can never overshoot the comfort budget.
+- **Steps:** moves are whole steps of the entity's own `target_temp_step`
+  attribute (0.5 °C, or 1 °F, when the entity does not report one), rounded
+  toward zero. A 0.3 °C brake on a 0.5 °C thermostat is no brake at all, and a
+  quarter step of hysteresis stops the setpoint flicking between two steps.
+  The target itself is rounded to the nearest step.
+- **Left out:** the learned offset, catch-up, wind and sun. The thermostat
+  corrects for those itself, and learning is paused in this mode
+  (`learning_paused_because` says so).
+- **Heating pause** sends the entity's `min_temp`; the hard heating limit
+  lowers the setpoint by a fixed amount; with compensation off the entity
+  simply sits at your target.
+
+Values are sent in Home Assistant's unit system (°C or °F).
 
 ### When to enable sun and wind
 
@@ -285,7 +415,7 @@ into the learned offset within a day.
 The primary indoor sensor picked in Setup stays required and is still the
 zone's identity (its entity id is the config entry's `unique_id`) — that does
 not change. Up to four more can be added, either during setup or later via
-**Configure**, and `indoor_aggregation` decides how the extras and the
+**Configure → Settings → Advanced**, and `indoor_aggregation` decides how the extras and the
 primary combine into the single `indoor_temp_c` every downstream calculation
 sees:
 
@@ -441,8 +571,8 @@ Disabling the fireplace setting releases its pause.
 Missing or stale indoor data also releases immediately. The pause output is
 applied without a ramp and is separate from the summer cutoff's hysteresis.
 
-Price precharge/catch-up, weather pre-ramp, vacation recovery and manual target
-recovery cannot start a pause. Learning and response-event collection freeze
+Price precharge/catch-up, post-brake price recovery, weather pre-ramp, vacation
+recovery and manual target recovery cannot start a pause. Learning and response-event collection freeze
 during fast rises and pauses, then remain frozen for one measured heating rise
 time after release or the end of an unpaused fast rise. Learned offsets and
 capacity evidence are preserved; the ordinary transient correction resumes
@@ -691,9 +821,9 @@ Nine per zone, plus the vacation-plan entities above.
 | Entity | What it is |
 | --- | --- |
 | `climate.<name>` | The thermostat: target, on/off, price saving preset |
-| `sensor.<name>_compensated_outdoor_temperature` | The output when set to outdoor-sensor spoofing. Unavailable if you've picked one of the other two output modes instead |
+| `sensor.<name>_compensated_outdoor_temperature` | The output when set to outdoor-sensor spoofing. Unavailable if you've picked one of the other two output modes instead. Carries the 48 h offset forecast, see [Offset forecast for planners](#offset-forecast-for-planners) |
 | `sensor.<name>_heat_pump_offset` | The output when set to write the pump's own heat-curve-offset input. Only created in that mode — removed automatically when the mode changes |
-| `sensor.<name>_indoor_climate_target_temperature` | The target temperature pushed to a room-sensor `climate` entity when set to indoor-climate output mode. Only created in that mode — removed automatically when the mode changes |
+| `sensor.<name>_indoor_climate_target_temperature` | The setpoint pushed to a room-sensor `climate` entity in indoor-climate output mode (see [Indoor-climate output mode](#indoor-climate-output-mode)). Only created in that mode — removed automatically when the mode changes |
 | `sensor.<name>_learned_offset` | What your house has taught it. **The one to graph** |
 | `sensor.<name>_status` | `ok` / `degraded` / `error`, plus everything about learning and the full output breakdown (every term and a plain-language reason) in attributes |
 | `switch.<name>_compensation_active` | Master on/off |
@@ -836,15 +966,24 @@ Indoor is the exception with more than one issue key — see
 | `response_time_readings` / `wind_down_time_readings` | Number of clean readings behind the value. |
 | `response_time_default_min` / `wind_down_time_default_min` | The emitter-type default the blend starts from. |
 
-**Daily pattern (shadow only, never applied)** — see [It watches for a daily pattern](#it-watches-for-a-daily-pattern-shadow-mode).
+**Daily pattern** — see [It learns the daily pattern](#it-learns-the-daily-pattern).
 
 | Attribute | Meaning |
 | --- | --- |
-| `daily_pattern_status` | Plain-language state: still learning, no consistent pattern, or what it would add. |
-| `daily_pattern_shadow_offset_c` | Offset it would add now; positive means less heat. Not applied. |
-| `daily_pattern_consistent_hours` | Hours of the day whose pattern is trusted. |
-| `daily_pattern_potential_improvement_pct` | Upper bound on how much less the room would swing if acted on. `null` until scored for three days. |
-| `daily_pattern_by_hour_c` | 24 values, midnight first: how much warmer than usual each hour tends to be. `null` for an hour not seen yet. |
+| `daily_pattern_c` | Offset the pattern adds now; positive means less heat. |
+| `daily_pattern_status` | Plain-language state: still learning, nothing to add, or what it adds and for which hour. |
+| `daily_pattern_days_learned` | Days used so far, weekdays and weekends together. |
+| `daily_pattern_brakes` | Times the safety brake has halved the tables. |
+| `daily_pattern_weekday_c` / `daily_pattern_weekend_c` | 24 values each, midnight first, filed under the hour the room shows the error. |
+
+**Heat pump signals** (read and logged only; each present only when it has a value — see [Heat pump signals](#heat-pump-signals))
+
+| Attribute | Meaning |
+| --- | --- |
+| `heat_pump_power_kw` | Power in kW, from a power sensor or the rate of an energy counter. |
+| `heat_pump_backup_active` | Whether backup heat is running. |
+| `heat_pump_backup_kw` | Backup heat power, only when that entity reports kW or W. |
+| `heat_pump_mode` | `heating`, `hot_water`, `defrost` or `other`, from your state mapping. |
 
 **Plumbing**
 
@@ -878,6 +1017,44 @@ without an active pre-ramp. They also carry the weather lookahead reason,
 response window and per-input coverage statuses shown by the status sensor.
 This makes a missing or sub-threshold correction distinguishable from an
 unchanging forecast during offline investigation. Data logging remains opt-in.
+
+### Offset forecast for planners
+
+`sensor.<name>_compensated_outdoor_temperature` tells an energy planner (EMHASS,
+for example) what TrueTemp will do to the outdoor temperature ahead of time.
+The `offset_forecast` attribute holds the next 48 hours:
+
+```yaml
+offset_forecast:
+  - datetime: "2026-12-03T17:00:00+01:00"
+    offset: 1.2
+  - datetime: "2026-12-03T18:00:00+01:00"
+    offset: 2.5
+offset_price_until: "2026-12-04T23:00:00+00:00"
+offset_forecast_updated_at: "2026-12-03T16:00:12+00:00"
+```
+
+The offset is compensated outdoor minus real outdoor. A planner that models
+heat demand from the weather forecast adds it to its forecast outdoor
+temperature for that hour: positive means TrueTemp makes the pump think it is
+warmer (less heat, for example a price brake or vacation setback), negative
+means more heat (pre-charge before a price peak, or a cold wind). It is in the
+sensor's displayed unit, so on a °F system it is in °F degrees (×1.8).
+
+It includes the learned offset at each hour's forecast temperature, wind, sun,
+pre-ramps and vacation plans for the full 48 hours. Price braking and
+pre-charge are included only up to `offset_price_until`, the end of the last
+published price; after that the price share is zero. It is recalculated every
+hour and whenever prices, settings, compensation or a vacation plan change.
+
+It is a forecast, not a promise. It assumes the house sits on target, so it
+leaves out catch-up after a manual change, vacation recovery boost, excess heat
+and heating pauses. It is all zeros while compensation is off.
+
+There is no forecast in indoor-climate output mode: how far a room-thermostat
+setpoint moves the pump depends on the pump's room-sensor influence, which
+TrueTemp does not know, so an outdoor-equivalent forecast would not describe
+what the pump does.
 
 ### Dashboard card
 
@@ -989,6 +1166,13 @@ This exists because Home Assistant's recorder purges history (commonly ~10 days)
 and its long-term statistics keep only hourly aggregates — too coarse to judge a
 controller or replay a candidate change offline.
 
+With [heat pump signals](#heat-pump-signals) configured, each cycle's record
+carries a `heat_pump` object (`power_kw`, `backup_active`, `backup_kw`,
+`mode`, whichever have a value). Changes between cycles also go to
+`/config/truetemp_data/<entry_id>_heat_pump.jsonl`, since a backup heater
+step or a hot water run is shorter than a cycle. A change of backup heat or
+mode is written at once; a power-only change at most once a minute.
+
 Files rotate to a gzipped sibling at 10 MB and are never deleted automatically.
 
 ---
@@ -1020,8 +1204,9 @@ stored options are simply ignored — but:
   `sensor.*_auto_tune_*` or `select.*_tuning_mode` will break; those entities
   no longer exist.
 - `sensor.*_indoor_temperature`, `*_outdoor_temperature`,
-  `*_indoor_temperature_error`, `*_price_shift_applied` and `*_power_draw` are
-  now attributes on the main sensor or on `status`.
+  `*_indoor_temperature_error` and `*_price_shift_applied` are now attributes
+  on the main sensor or on `status`. `*_power_draw` was removed with no
+  replacement; TrueTemp does not read the heat pump's power.
 - Learning starts fresh. The old estimator's state is not carried over — it
   failed validation, so seeding from it would import its error.
 - **Compensation now defaults to on.** An existing install keeps whatever the

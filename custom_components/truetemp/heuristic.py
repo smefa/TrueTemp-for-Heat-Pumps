@@ -128,7 +128,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass
-from math import cos, radians, sin
+from math import cos, floor, radians, sin
 
 MODEL_VERSION = "compose_v2"
 
@@ -1060,6 +1060,10 @@ class HeuristicInputs:
     # The learned offset from learner.py. This is the whole indoor-error
     # response — there is no separate proportional gain here any more.
     learned_offset_c: float = 0.0
+    # The daily pattern's offset for the hour the heat will arrive
+    # (daily_pattern.py); positive means less heat. Added like the learned
+    # offset, and left out under the hard limit and excess-heat pause.
+    daily_pattern_c: float = 0.0
     # Measured fall time (lag.py), in minutes: how long this house keeps
     # gaining heat after the pump backs off. Sets the pre-brake lead.
     fall_minutes: float = 120.0
@@ -1130,6 +1134,10 @@ class HeuristicParams:
     # cannot run on an occupied house and double the learner's proportional.
     enable_vacation_catchup: bool = False
     manual_target_adjustment_c: float = 0.0
+    # Bounded push back to target after price braking or precharge ends (see
+    # `price_recovery.py`). Unlike `manual_target_adjustment_c` it does not
+    # disable price braking: a new brake simply takes over and this drops out.
+    price_recovery_adjustment_c: float = 0.0
 
 
 @dataclass(frozen=True)
@@ -1213,6 +1221,8 @@ class HeuristicResult:
     # Read by the learner, for the same reason `price_braking` is.
     sun_precool_active: bool = False
     sun_precool_reason: str = "output_override"
+    # The daily pattern's share of the output; see HeuristicInputs.
+    daily_pattern_c: float = 0.0
     solar_forecast_status: str = "not_evaluated"
     sun_precool_lookahead_minutes: float = 0.0
     # Degrees of outdoor spoof from the vacation setback depth (user target
@@ -1239,6 +1249,7 @@ class HeuristicResult:
     user_indoor_target_c: float = 0.0
     heating_paused: bool = False
     pause_recovery_adjustment_c: float = 0.0
+    price_recovery_adjustment_c: float = 0.0
 
 
 def compute(inputs: HeuristicInputs, params: HeuristicParams) -> HeuristicResult:
@@ -1453,6 +1464,14 @@ def compute(inputs: HeuristicInputs, params: HeuristicParams) -> HeuristicResult
     # being asked for, not what was asked for before the floor bit.
     applied_shift_c = params.indoor_target_c - effective_indoor_target_c
     price_adjustment_c = applied_shift_c * params.spoof_per_indoor_c
+    price_recovery_adjustment_c = (
+        params.price_recovery_adjustment_c
+        if inputs.indoor_data_available
+        and inputs.indoor_temp_c is not None
+        and abs(applied_shift_c) <= PRICE_BRAKING_EPS_C
+        and manual_target_adjustment_c == 0.0
+        else 0.0
+    )
 
     # Catch-up: push harder than the steady-state shift while indoor hasn't
     # sagged/precharged as far as `applied_shift_c` intends yet, so the target
@@ -1629,10 +1648,12 @@ def compute(inputs: HeuristicInputs, params: HeuristicParams) -> HeuristicResult
     compensated_outdoor_temp_c = _clamp(
         inputs.raw_outdoor_temp_c
         + inputs.learned_offset_c
+        + inputs.daily_pattern_c
         + price_adjustment_c
         + vacation_feedforward_c
         + vacation_catchup_c
         + manual_target_adjustment_c
+        + price_recovery_adjustment_c
         + wind_adjustment_c
         + sun_adjustment_c
         + weather_preramp_c
@@ -1672,6 +1693,8 @@ def compute(inputs: HeuristicInputs, params: HeuristicParams) -> HeuristicResult
             f" (outdoor {outdoor_preramp_c:+.1f}, wind {wind_preramp_c:+.1f}; "
             f"{preramp_lead_minutes:.0f} min rise)"
         )
+    if inputs.daily_pattern_c != 0.0:
+        reason += f"; daily pattern {inputs.daily_pattern_c:+.2f}°C"
     if abs(sun_precool_c) > WEATHER_PRERAMP_EPS_C:
         reason += f"; pre-cool {sun_precool_c:+.1f}°C"
         if sun_precool_in_min is not None:
@@ -1687,6 +1710,8 @@ def compute(inputs: HeuristicInputs, params: HeuristicParams) -> HeuristicResult
         reason += f"; vacation catch-up {vacation_catchup_c:+.1f}°C until rooms catch target"
     if manual_target_adjustment_c != 0.0:
         reason += f"; manual target recovery {manual_target_adjustment_c:+.1f} C"
+    if price_recovery_adjustment_c != 0.0:
+        reason += f"; price recovery {price_recovery_adjustment_c:+.1f} C"
     if price_for_braking is not None:
         reason += f"; price {price_for_braking:.2f} ['{params.price_comfort_tier}' tier"
         if no_forecast:
@@ -1746,6 +1771,7 @@ def compute(inputs: HeuristicInputs, params: HeuristicParams) -> HeuristicResult
         vacation_catchup_c=vacation_catchup_c,
         vacation_catchup_active=vacation_catchup_active,
         manual_target_adjustment_c=manual_target_adjustment_c,
+        price_recovery_adjustment_c=price_recovery_adjustment_c,
         wind_speed_ms=inputs.wind_speed_ms,
         wind_data_available=inputs.wind_data_available,
         cloud_coverage_pct=inputs.cloud_coverage_pct,
@@ -1788,6 +1814,7 @@ def compute(inputs: HeuristicInputs, params: HeuristicParams) -> HeuristicResult
         sun_precool_reason=sun_reason,
         solar_forecast_status=solar_status,
         sun_precool_lookahead_minutes=precool_lead_minutes,
+        daily_pattern_c=inputs.daily_pattern_c,
     )
 
 
@@ -1815,28 +1842,74 @@ def heat_curve_offset_c(
     return round(delta_c if invert else -delta_c)
 
 
-def indoor_climate_offset_c(
-    compensated_outdoor_temp_c: float,
-    raw_outdoor_temp_c: float,
-    spoof_per_indoor_c: float = 1.0,
-) -> float:
-    """The delta to add to an indoor climate entity's own target temperature,
-    for pumps (or TRVs) that expose a room-sensor climate entity to steer
-    instead of a spoofed outdoor sensor or a native curve-offset dial.
+# --- Indoor-climate output: a setpoint scheduler -----------------------------
+# A room-sensor climate entity (a pump's room unit, an air-to-air unit, a TRV
+# or a plain thermostat) already holds the room at its setpoint by itself, and
+# many of them do it close to on/off. Steering it with the full outdoor offset
+# would put a second controller on the same room: the learner, catch-up and
+# wind/sun nudges would fight the device's own loop, and each small nudge turns
+# into a full on or off. So indoor-climate mode sends only the planned moves:
+# the (vacation-effective) target, lowered during a price brake and raised
+# during a pre-charge, rounded to the entity's own setpoint step.
+#
+# The move is rounded TOWARD ZERO: a 0.3 degree brake on a thermostat with a
+# 0.5 degree step is no brake at all rather than a 0.5 degree one, so a move
+# never exceeds the comfort budget the heuristic planned. A quarter-step of
+# hysteresis keeps the setpoint from flicking between two steps while the
+# planned shift hovers at a boundary (a cold-weather taper moving with the
+# outdoor temperature, say).
+INDOOR_SETPOINT_HYSTERESIS_STEPS = 0.25
+# Absorbs float noise such as 0.3 / 0.1 = 2.9999999999999996.
+_STEP_EPS = 1e-6
 
-    Same *outdoor-spoof* magnitude as `heat_curve_offset_c(..., invert=False)`,
-    but converted from degrees of outdoor spoof to degrees of indoor target via
-    `spoof_per_indoor_c` (see `HeuristicParams.spoof_per_indoor_c`) before
-    returning, since this output lands on an indoor-facing entity, not an
-    outdoor-facing one — the two only happen to be numerically identical while
-    that constant is 1.0. Never rounded to a whole number: a climate entity's
-    target step (commonly 0.1-0.5 degC) is finer than a curve-offset dial's
-    integer one. There is also no invert flag here — raising a climate
-    entity's target always means "call for more heat", the same universal
-    direction `invert=False` already matches, so unlike a pump's proprietary
-    curve dial there is no per-pump convention to flip.
+
+def indoor_setpoint_move(
+    planned_shift: float, step: float, previous_move: float | None = None
+) -> float:
+    """The setpoint move for `planned_shift` (positive = brake, so the
+    setpoint goes DOWN; negative = pre-charge, setpoint goes UP), as a whole
+    number of `step`s rounded toward zero. Units are the caller's: shift and
+    step must share one.
+
+    `previous_move` is the move sent last cycle. It is kept while the shift
+    stays within a quarter step of the band that produced it, so a shift at a
+    step boundary does not toggle the setpoint every cycle. Releasing is never
+    delayed: a shift of zero always gives zero.
     """
-    return (raw_outdoor_temp_c - compensated_outdoor_temp_c) / spoof_per_indoor_c
+    if step <= 0.0:
+        raise ValueError("step must be positive")
+    magnitude = abs(planned_shift)
+    steps = int(magnitude / step + _STEP_EPS)
+    move = steps * step if planned_shift >= 0.0 else -steps * step
+    if previous_move is None or move == previous_move or planned_shift == 0.0:
+        return move
+    # A move left over from a different step (the entity or unit changed) is
+    # not a whole number of the new steps, so it is never held.
+    previous_steps = previous_move / step
+    if abs(previous_steps - round(previous_steps)) > _STEP_EPS:
+        return move
+    if previous_move != 0.0 and (previous_move > 0.0) != (planned_shift > 0.0):
+        return move
+    margin = INDOOR_SETPOINT_HYSTERESIS_STEPS * step
+    previous_magnitude = abs(previous_move)
+    if previous_magnitude - margin <= magnitude < previous_magnitude + step + margin:
+        return previous_move
+    return move
+
+
+def indoor_setpoint(
+    target: float,
+    planned_shift: float,
+    step: float,
+    previous_move: float | None = None,
+) -> tuple[float, float]:
+    """`(setpoint, move)` for indoor-climate output: `target` snapped to the
+    nearest `step` (halves up), minus `indoor_setpoint_move(...)`. All values
+    in one unit.
+    """
+    move = indoor_setpoint_move(planned_shift, step, previous_move)
+    base = floor(target / step + 0.5 + _STEP_EPS) * step
+    return round(base - move, 4), move
 
 
 # The delta `heat_curve_offset_c` would compute while the hard limit is

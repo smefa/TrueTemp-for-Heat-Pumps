@@ -21,9 +21,9 @@
 //     priceGraph: false  hide the price-forecast graph
 //     sources: false     hide the source-health row
 
-import { STRINGS as EN } from "./lang/en.js?v=30";
-import { STRINGS as DE } from "./lang/de.js?v=30";
-import { STRINGS as SV } from "./lang/sv.js?v=30";
+import { STRINGS as EN } from "./lang/en.js?v=31";
+import { STRINGS as DE } from "./lang/de.js?v=31";
+import { STRINGS as SV } from "./lang/sv.js?v=31";
 
 // Registry translation_key per entity — stable across languages, unlike the
 // entity_id, whose object_id is slugified from the *translated* friendly name
@@ -570,6 +570,21 @@ class TrueTempCard extends HTMLElement {
         return `${name}: ${this._num(value, 1, " °C")}`;
       })
       .join(", ");
+    // Lowest/highest pass one sensor's reading through unchanged, so that
+    // sensor's history is the right click-through. Average has no single
+    // source, so it stays unclickable unless only one sensor is configured.
+    const indoorPicked = (() => {
+      const mode = attrs.indoor_aggregation_mode;
+      if (mode !== "lowest" && mode !== "highest") return undefined;
+      let best;
+      for (const [entityId, value] of Object.entries(attrs.indoor_sensor_readings || {})) {
+        const v = Number(value);
+        if (!Number.isFinite(v)) continue;
+        if (!best || (mode === "lowest" ? v < best[1] : v > best[1])) best = [entityId, v];
+      }
+      return best && best[0];
+    })();
+    const indoorEntity = indoorMulti ? indoorPicked : sourceEntities.indoor;
 
     const rows = [
       [
@@ -603,7 +618,7 @@ class TrueTempCard extends HTMLElement {
                     t.rowIndoorNow,
                     indoorValue,
                     indoorMulti ? "explainIndoorNowMulti" : "explainIndoorNow",
-                    sourceEntities.indoor,
+                    indoorEntity,
                     indoorMulti
                       ? { mode: indoorModeLabel, usable: indoorUsable, total: indoorConfigured, list: indoorList || "—" }
                       : undefined,
@@ -653,6 +668,13 @@ class TrueTempCard extends HTMLElement {
         { ramp: rampDisplay, cool: coolDisplay },
       ],
       [t.termPrice, priceDisabled ? DISABLED : this._num(attrs.price_adjustment_c, 2, " °C"), "explainPriceAdjustment"],
+      [
+        t.termDailyPattern,
+        this._num(attrs.daily_pattern_c, 2, " °C"),
+        "explainDailyPattern",
+        null,
+        { status: attrs.daily_pattern_status || "—" },
+      ],
       [t.termTotalChange, this._num(attrs.total_adjustment_c, 2, " °C"), "explainTotalChange"],
     ];
 

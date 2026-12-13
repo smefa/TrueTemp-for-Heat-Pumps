@@ -426,6 +426,10 @@ class LearnerInputs:
     # site is unaffected.
     vacation_feedforward: bool = False
     manual_target_recovery: bool = False
+    # True while (or since the last step) the post-price-shift recovery boost
+    # was pushing indoor back to target. The gap is a known consequence of
+    # braking/precharge, not a model error. Defaults False.
+    price_recovery: bool = False
     excess_heat: bool = False
     heating_pause: bool = False
     # True when the set of contributing indoor sensors differs from last
@@ -434,6 +438,10 @@ class LearnerInputs:
     # integrator must not read it as drift. Defaults False so every existing
     # call site is unaffected.
     indoor_sensor_set_changed: bool = False
+    # True when TrueTemp drives a room-sensor climate entity. That device
+    # closes the loop on the room itself and gets only planned setpoints (see
+    # heuristic.indoor_setpoint), so there is nothing here to learn.
+    indoor_climate_output: bool = False
 
 
 @dataclass(frozen=True)
@@ -604,6 +612,11 @@ def effective_hold_offset(bins: tuple[OutdoorBin, ...], index: int) -> float:
 FREEZE_REASON_COMPENSATION_OFF = "compensation is off, so nothing is actually being applied"
 
 
+FREEZE_REASON_INDOOR_CLIMATE = (
+    "the room thermostat keeps the room on target in indoor-climate mode"
+)
+
+
 # The first step after a restart or reset has no previous step to measure from.
 FREEZE_REASON_NO_ELAPSED_TIME = "no elapsed time since the last step"
 
@@ -617,6 +630,8 @@ def _freeze_reason(inputs: LearnerInputs, state: LearnerState) -> str | None:
     """
     if not inputs.is_active:
         return FREEZE_REASON_COMPENSATION_OFF
+    if inputs.indoor_climate_output:
+        return FREEZE_REASON_INDOOR_CLIMATE
     if not inputs.indoor_data_available or inputs.indoor_temp_c is None:
         return "indoor sensor unavailable"
     if inputs.indoor_sensor_set_changed:
@@ -643,6 +658,8 @@ def _freeze_reason(inputs: LearnerInputs, state: LearnerState) -> str | None:
         return "vacation setback/catch-up is holding away from the occupied target"
     if inputs.manual_target_recovery:
         return "manual target recovery is temporarily adjusting heating"
+    if inputs.price_recovery:
+        return "recovering after price braking"
     if state.holdoff_until_s is not None and inputs.now_s < state.holdoff_until_s:
         remaining = (state.holdoff_until_s - inputs.now_s) / 60.0
         return f"waiting {remaining:.0f} min for the last change to reach the room"
@@ -848,6 +865,23 @@ def blend_weights(outdoor_c: float) -> tuple[tuple[int, float], ...]:
     return ((N_BINS - 1, 1.0),)
 
 
+# A band counts as learned once it holds this many measured samples: about a
+# day spent in it at the 15-minute cadence. The card shows the same mark (✓).
+BAND_LEARNED_SAMPLES = 100
+
+
+def bands_learned_at(bins: tuple[OutdoorBin, ...], outdoor_c: float) -> bool:
+    """Whether every band the offset is blended from here is learned.
+
+    Seeded, reset or interpolated values don't count: only measured samples.
+    """
+    return all(
+        bins[i].samples >= BAND_LEARNED_SAMPLES
+        for i, a in blend_weights(outdoor_c)
+        if a > 0.0
+    )
+
+
 def local_offset_at(bins: tuple[OutdoorBin, ...], outdoor_c: float) -> float:
     """The per-band part of the offset, blended between the two nearest bands."""
     return sum(a * effective_hold_offset(bins, i) for i, a in blend_weights(outdoor_c))
@@ -858,6 +892,23 @@ def hold_offset_at(
 ) -> float:
     """The full learned offset at this outdoor temperature, before any clamp."""
     return shared_weight(outdoor_c) * shared_offset_c + local_offset_at(bins, outdoor_c)
+
+
+def forecast_hold_offset(state: LearnerState, outdoor_c: float) -> float:
+    """The steady offset the learner would hold at `outdoor_c`, clamped the way
+    `learner_step` clamps it: the authority ramp on both sides, the band's own
+    capacity ceiling on the heating side. No proportional term, since a
+    forecast assumes indoor sits on target. Used by `shift_forecast.py`.
+    """
+    authority = authority_for(state.total_samples)
+    ceiling = _clamp(
+        state.bins[bin_index_for(outdoor_c)].ceiling_c, CEILING_MIN_C, MAX_AUTHORITY_C
+    )
+    return _clamp(
+        hold_offset_at(state.bins, state.shared_offset_c, outdoor_c),
+        -min(authority, ceiling),
+        authority,
+    )
 
 
 def _apply_learning(
