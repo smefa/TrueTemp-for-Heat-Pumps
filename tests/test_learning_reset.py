@@ -20,6 +20,7 @@ lag = load("lag")
 learner = load("learner")
 store = load("learner_store")
 daily_pattern = load("daily_pattern")
+target_recovery = load("target_recovery")
 
 
 @pytest.fixture
@@ -42,6 +43,7 @@ def coordinator():
         LearnerState=learner.LearnerState,
         LagState=lag.LagState,
         DailyPatternState=daily_pattern.DailyPatternState,
+        TargetRecovery=target_recovery.TargetRecovery,
         UPDATE_INTERVAL_MINUTES=15.0,
     )
     exec(compile(ast.Module(body=methods, type_ignores=[]), str(path), "exec"), namespace)
@@ -66,6 +68,19 @@ def coordinator():
         lag_result=object(),
         daily_pattern_result=object(),
         _learner_last_step_s=1000.0,
+        _learner_result_target_c=21.0,
+        _learner_proportional_pending=True,
+        indoor_target_c=19.5,
+        max_authority_c=learner.MAX_AUTHORITY_C,
+        _target_recovery=target_recovery.TargetRecovery(
+            previous_target_c=19.5,
+            was_enabled=True,
+            direction=-1.0,
+            deadline_s=9999.0,
+            within_c=0.1,
+        ),
+        _manual_target_adjustment_c=1.8,
+        _manual_recovery_since_learning=True,
         price_spread_history=heuristic.PriceSpreadHistory(
             daily_spreads_c=(0.5,), daily_medians_c=(0.3,)
         ),
@@ -92,6 +107,13 @@ def test_full_reset_zeroes_every_band_and_persists_it(coordinator):
     assert coordinator.daily_pattern_state == daily_pattern.initial_state()
     assert coordinator.daily_pattern_result is None
     assert coordinator._learner_last_step_s is None
+    assert coordinator._learner_result_target_c is None
+    assert coordinator._learner_proportional_pending is False
+    assert coordinator._target_recovery == target_recovery.TargetRecovery(
+        19.5, was_enabled=True
+    )
+    assert coordinator._manual_target_adjustment_c == 0.0
+    assert coordinator._manual_recovery_since_learning is False
     coordinator._store.async_save.assert_awaited_once()
     coordinator.async_request_refresh.assert_awaited_once()
     payload = coordinator._store.async_save.call_args.args[0]
@@ -112,7 +134,10 @@ def test_full_reset_save_failure_preserves_existing_learning(coordinator):
         asyncio.run(coordinator.async_reset_learning())
 
     for attribute in ("learner_state", "lag_state", "learner_result", "lag_result",
-                      "_learner_last_step_s", "price_spread_history",
+                      "_learner_last_step_s", "_learner_result_target_c",
+                      "_learner_proportional_pending",
+                      "_target_recovery", "_manual_target_adjustment_c",
+                      "_manual_recovery_since_learning", "price_spread_history",
                       "daily_pattern_state", "daily_pattern_result"):
         assert getattr(coordinator, attribute) is previous[attribute]
     coordinator.async_request_refresh.assert_not_awaited()

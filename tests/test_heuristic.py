@@ -966,13 +966,14 @@ class TestColdCaution:
             assert result.cold_brake_factor == pytest.approx(1.0)
 
     def test_measured_recovery_limits_the_sag_further(self):
-        """Once a band knows how fast it recovers, the sag is limited to what
-        can actually be bought back — the question the old hand-drawn taper was
-        approximating."""
+        """In deep cold (-15 °C and colder), once a band knows how fast it
+        recovers, the sag is limited to what can actually be bought back."""
+        caution = heuristic.ColdCaution(floor_c=-25.0, exponent=1.0)
+
         def factor(recoverable):
             return heuristic.cold_brake_factor(
-                10.0,
-                heuristic.resolve_cold_caution("mid"),
+                -15.0,
+                caution,
                 recoverable_sag_c=recoverable,
                 tier_max_sag_c=3.0,
             )
@@ -982,14 +983,43 @@ class TestColdCaution:
         assert factor(1.5) == pytest.approx(0.5)
         assert factor(0.15) == pytest.approx(0.05)
 
+    def test_feasibility_is_neutral_in_mild_weather_and_fades_into_deep_cold(self):
+        """Mild-weather close rates reflect modulated operation, not capacity
+        limits: feasibility stays 1.0 at -5 °C and warmer, fades linearly from
+        -5 °C to -15 °C, and applies in full at -15 °C and colder."""
+        mid = heuristic.resolve_cold_caution("mid")
+        for mild_c in (10.0, 2.4, -5.0):
+            # At -5 °C mid ramp is (-5 - -10) / 8 = 0.625; feasibility itself
+            # must contribute 1.0 regardless of low recoverable_sag_c.
+            expected_ramp = min(1.0, (mild_c - mid.floor_c) / heuristic.COLD_CAUTION_RAMP_C)
+            assert heuristic.cold_brake_factor(
+                mild_c, mid, recoverable_sag_c=1.07, tier_max_sag_c=4.0
+            ) == pytest.approx(expected_ramp)
+
+        # Isolate feasibility fade from the floor ramp with a deep floor.
+        caution = heuristic.ColdCaution(floor_c=-30.0, exponent=1.0)
+        assert heuristic.cold_brake_factor(-5.0, caution, 1.5, 3.0) == pytest.approx(1.0)
+        assert heuristic.cold_brake_factor(-10.0, caution, 1.5, 3.0) == pytest.approx(0.75)
+        assert heuristic.cold_brake_factor(-15.0, caution, 1.5, 3.0) == pytest.approx(0.5)
+        assert heuristic.cold_brake_factor(-18.0, caution, 1.5, 3.0) == pytest.approx(0.5)
+
     def test_caution_exponent_sharpens_the_feasibility_taper(self):
         gentle = heuristic.cold_brake_factor(
-            10.0, heuristic.resolve_cold_caution("low"), 1.5, 3.0
+            -15.0, heuristic.ColdCaution(floor_c=-25.0, exponent=0.5), 1.5, 3.0
         )
         sharp = heuristic.cold_brake_factor(
-            10.0, heuristic.resolve_cold_caution("high"), 1.5, 3.0
+            -15.0, heuristic.ColdCaution(floor_c=-25.0, exponent=2.0), 1.5, 3.0
         )
         assert sharp < gentle
+        # Mid-fade (-10 °C) also blends after applying the exponent.
+        mid_gentle = heuristic.cold_brake_factor(
+            -10.0, heuristic.ColdCaution(floor_c=-25.0, exponent=0.5), 1.5, 3.0
+        )
+        mid_sharp = heuristic.cold_brake_factor(
+            -10.0, heuristic.ColdCaution(floor_c=-25.0, exponent=2.0), 1.5, 3.0
+        )
+        assert mid_sharp < mid_gentle
+        assert mid_sharp == pytest.approx(1.0 - 0.5 * (1.0 - 0.5**2.0))
 
     def test_unknown_names_fall_back_to_balanced(self):
         assert heuristic.resolve_cold_caution("nonsense") is heuristic.COLD_CAUTIONS["mid"]

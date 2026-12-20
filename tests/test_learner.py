@@ -413,14 +413,123 @@ class TestSaturation:
         bins[index] = OutdoorBin(
             hold_offset_c=-3.0, ceiling_c=3.5, useful_offset_c=0.0, samples=50
         )
-        state = mature_state(bins=tuple(bins), prev_indoor_c=19.0)
+        state = mature_state(
+            bins=tuple(bins),
+            prev_indoor_c=19.0,
+            prev_bin_index=index,
+            prev_is_active=True,
+        )
+        after, result = learner.step(
+            state, make_inputs(indoor_temp_c=20.0, target_c=21.0, dt_hours=0.25)
+        )
+        # First qualifying rate seeds directly (1.0 °C / 0.25 h = 4.0 °C/h),
+        # rather than blending against 0.0.
+        assert after.bins[index].useful_offset_c == pytest.approx(3.0)
+        assert after.bins[index].ceiling_c > 3.5
+        assert after.bins[index].close_rate_c_per_h == pytest.approx(4.0)
+        assert result.close_rate_c_per_h == pytest.approx(4.0)
+
+        # Second qualifying step blends with CLOSE_RATE_ALPHA.
+        after2, result2 = learner.step(
+            after, make_inputs(indoor_temp_c=20.25, target_c=21.0, dt_hours=0.25)
+        )
+        expected = (1.0 - learner.CLOSE_RATE_ALPHA) * 4.0 + learner.CLOSE_RATE_ALPHA * 1.0
+        assert after2.bins[index].close_rate_c_per_h == pytest.approx(expected)
+        assert result2.close_rate_c_per_h == pytest.approx(expected)
+
+    def test_bin_crossing_does_not_seed_recovery_fields_from_prior_bin(self):
+        """Warming observed on the first step after crossing into a new bin
+        happened under the previous bin's conditions and must not seed the new
+        bin's recovery rate or raise its ceiling."""
+        old_index = learner.bin_index_for(2.0)
+        new_index = learner.bin_index_for(-16.0)
+        assert old_index != new_index
+        bins = list(learner.initial_state().bins)
+        bins[new_index] = OutdoorBin(
+            hold_offset_c=-3.0, ceiling_c=3.5, useful_offset_c=0.0, samples=50
+        )
+        state = mature_state(
+            bins=tuple(bins),
+            prev_indoor_c=19.0,
+            prev_bin_index=old_index,
+            prev_is_active=True,
+        )
+        after, result = learner.step(
+            state,
+            make_inputs(
+                indoor_temp_c=20.0, target_c=21.0, outdoor_temp_c=-16.0, dt_hours=0.25
+            ),
+        )
+        assert after.bins[new_index].useful_offset_c == 0.0
+        assert after.bins[new_index].close_rate_c_per_h == 0.0
+        assert after.bins[new_index].ceiling_c == pytest.approx(3.5)
+        assert result.close_rate_c_per_h == 0.0
+
+    def test_inactive_to_active_transition_does_not_seed_recovery_fields(self):
+        """Warming measured across an off->on transition happened while
+        compensation was inactive and must not update recovery fields."""
+        index = learner.bin_index_for(0.0)
+        bins = list(learner.initial_state().bins)
+        bins[index] = OutdoorBin(
+            hold_offset_c=-3.0, ceiling_c=3.5, useful_offset_c=0.0, samples=50
+        )
+        state = mature_state(
+            bins=tuple(bins),
+            prev_indoor_c=19.0,
+            prev_bin_index=index,
+            prev_is_active=False,
+        )
+        after, result = learner.step(
+            state, make_inputs(indoor_temp_c=20.0, target_c=21.0, dt_hours=0.25)
+        )
+        assert after.bins[index].useful_offset_c == 0.0
+        assert after.bins[index].close_rate_c_per_h == 0.0
+        assert after.bins[index].ceiling_c == pytest.approx(3.5)
+        assert result.close_rate_c_per_h == 0.0
+
+    def test_positive_hold_warming_does_not_update_recovery_fields(self):
+        """A large positive hold backs off heat — warming under it is not
+        evidence of heating capacity and must not touch recovery fields."""
+        index = learner.bin_index_for(0.0)
+        bins = list(learner.initial_state().bins)
+        bins[index] = OutdoorBin(
+            hold_offset_c=3.0, ceiling_c=3.5, useful_offset_c=0.0, samples=50
+        )
+        state = mature_state(
+            bins=tuple(bins),
+            prev_indoor_c=19.0,
+            prev_bin_index=index,
+            prev_is_active=True,
+        )
         after, result = learner.step(
             state, make_inputs(indoor_temp_c=20.0, target_c=21.0)
         )
-        assert after.bins[index].useful_offset_c == pytest.approx(3.0)
-        assert after.bins[index].ceiling_c > 3.5
-        assert after.bins[index].close_rate_c_per_h > 0
-        assert result.close_rate_c_per_h > 0
+        assert after.bins[index].useful_offset_c == 0.0
+        assert after.bins[index].close_rate_c_per_h == 0.0
+        assert after.bins[index].ceiling_c == pytest.approx(3.5)
+        assert result.close_rate_c_per_h == 0.0
+
+    def test_closing_with_target_already_met_does_not_update_recovery_fields(self):
+        """Warming once indoor is already at or above target (error_c <= 0)
+        must not update recovery rate, useful offset or ceiling."""
+        index = learner.bin_index_for(0.0)
+        bins = list(learner.initial_state().bins)
+        bins[index] = OutdoorBin(
+            hold_offset_c=-3.0, ceiling_c=3.5, useful_offset_c=0.0, samples=50
+        )
+        state = mature_state(
+            bins=tuple(bins),
+            prev_indoor_c=20.8,
+            prev_bin_index=index,
+            prev_is_active=True,
+        )
+        after, result = learner.step(
+            state, make_inputs(indoor_temp_c=21.2, target_c=21.0)
+        )
+        assert after.bins[index].useful_offset_c == 0.0
+        assert after.bins[index].close_rate_c_per_h == 0.0
+        assert after.bins[index].ceiling_c == pytest.approx(3.5)
+        assert result.close_rate_c_per_h == 0.0
 
     def test_saturation_streak_resets_when_it_starts_closing(self):
         state = mature_state(
@@ -1001,3 +1110,35 @@ def test_reset_bin_starts_at_zero_without_inheriting_neighbours(index, shared_of
     updated, result = learner.step(reset, make_inputs(outdoor_temp_c=centre))
     assert result.hold_offset_c == pytest.approx(0.0)
     assert updated.bins[index].samples > 0
+
+
+def test_refresh_proportional_updates_transient_term_and_clamps_to_authority():
+    state = learner.initial_state()
+    _, initial = learner.step(
+        state,
+        make_inputs(target_c=24.0, indoor_temp_c=20.4, indoor_data_available=True),
+    )
+    assert initial.proportional_c < 0.0
+    assert initial.offset_c == pytest.approx(-initial.authority_c)
+
+    # Target reversal to 19.5 flips proportional positive and updates offset_c
+    # and baseline_deficit_c.
+    with_baseline = replace(initial, baseline_indoor_c=19.0, baseline_deficit_c=5.0)
+    flipped = learner.refresh_proportional(
+        with_baseline, target_c=19.5, indoor_temp_c=20.4, indoor_data_available=True
+    )
+    assert flipped.hold_offset_c == initial.hold_offset_c
+    assert flipped.error_c == pytest.approx(-0.9)
+    assert flipped.baseline_deficit_c == pytest.approx(0.5)
+    assert flipped.proportional_c == pytest.approx(
+        0.9 * learner.KP * learner.SPOOF_PER_INDOOR_C
+    )
+    assert flipped.offset_c == pytest.approx(flipped.hold_offset_c + flipped.proportional_c)
+
+    # Unavailable indoor clears proportional_c back to 0 and keeps hold_offset_c.
+    unavail = learner.refresh_proportional(
+        flipped, target_c=19.5, indoor_temp_c=None, indoor_data_available=False
+    )
+    assert unavail.error_c is None
+    assert unavail.proportional_c == 0.0
+    assert unavail.offset_c == pytest.approx(flipped.hold_offset_c)

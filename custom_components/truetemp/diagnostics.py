@@ -100,6 +100,17 @@ TO_REDACT = {
 }
 
 
+def _redact_configured(data: dict[str, Any]) -> dict[str, Any]:
+    """Redact sensitive keys only when actually set.
+
+    HA's `async_redact_data` replaces `None` and `""` with `**REDACTED**` too,
+    which makes an unconfigured output target indistinguishable from a
+    configured one in diagnostics dumps.
+    """
+    to_redact = {key for key in TO_REDACT if data.get(key) not in (None, "")}
+    return async_redact_data(data, to_redact)
+
+
 async def async_get_config_entry_diagnostics(
     hass: HomeAssistant, entry: TrueTempConfigEntry
 ) -> dict[str, Any]:
@@ -118,8 +129,8 @@ async def async_get_config_entry_diagnostics(
 
     return {
         "config": {
-            "data": async_redact_data(dict(entry.data), TO_REDACT),
-            "options": async_redact_data(dict(entry.options), TO_REDACT),
+            "data": _redact_configured(dict(entry.data)),
+            "options": _redact_configured(dict(entry.options)),
         },
         # Live control surface: in-memory values restored by the entities, so
         # they are NOT visible in the config above.
@@ -225,7 +236,10 @@ async def async_get_config_entry_diagnostics(
         "constants": {
             "spoof_per_indoor_c": SPOOF_PER_INDOOR_C,
             "tau_i_lag_multiple": TAU_I_LAG_MULTIPLE,
-            "authority_c": [MIN_AUTHORITY_C, MAX_AUTHORITY_C],
+            "authority_c": [
+                MIN_AUTHORITY_C,
+                getattr(coordinator, "max_authority_c", MAX_AUTHORITY_C),
+            ],
             "authority_ramp_samples": AUTHORITY_RAMP_SAMPLES,
             "bin_edges": list(BIN_EDGES),
             "solar_gain_c": SOLAR_GAIN_C,

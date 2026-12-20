@@ -224,6 +224,7 @@ def forecast_offsets(
     learned_offset_at: Callable[[float], float],
     target_at: Callable[[float], float],
     daily_pattern_at: Callable[[float], float] = lambda _t_h: 0.0,
+    recoverable_sag_at: Callable[[float], float] | None = None,
     hours: int = FORECAST_HOURS,
 ) -> ForecastResult:
     """Replay `compute()` over the next `hours` hours. See the module docstring.
@@ -267,6 +268,11 @@ def forecast_offsets(
             sun_precool_hold_c=0.0,
             learned_offset_c=learned_offset_at(raw_c),
             daily_pattern_c=daily_pattern_at(t_h),
+            recoverable_sag_c=(
+                base_inputs.recoverable_sag_c
+                if recoverable_sag_at is None
+                else recoverable_sag_at(raw_c)
+            ),
             prev_heating_hard_limit_engaged=prev_hard_limit,
             excess_heat_source=None,
             **prices.inputs_at(t_h),

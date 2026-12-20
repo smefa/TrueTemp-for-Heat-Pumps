@@ -384,13 +384,16 @@ if the disturbance is real **at your indoor sensor**. The whole loop keys off
 that one sensor, so "does the sun warm the house" is not the question — the
 question is "does the sun warm the spot I am measuring".
 
-**Sun — only if your indoor sensor is somewhere the sun reaches.**
-If the sensor is in a basement, a north-facing room, an interior hallway or any
-other spot the sun never touches, leave this off. Solar compensation backs the
-pump off in anticipation of warming that your sensor will never record, so the
-learner sees only a room that got colder and spends the rest of the day pushing
-back against it. Sunshine also correlates with cold, clear weather, which makes
-the mistake look like evidence: the sunniest hours are often the coldest.
+**Sun** - Enable this only if your indoor sensor is in a room that noticeably
+warms up when the sun shines. The sensor itself should not be in direct
+sunlight; it only needs to feel the warming effect the sun has on the room. If
+the sensor is in a basement, a north-facing room, an interior hallway, or any
+other spot that does not warm up from sunshine, leave this off. Otherwise,
+solar compensation backs the pump off expecting warmth that your sensor will
+never record, so the learner only sees a room that got colder and spends the
+rest of the day pushing back against it. Sunshine also correlates with cold,
+clear weather, which makes the mistake look like real evidence: the sunniest
+hours are often the coldest.
 
 This is not a small effect either way. In a house where the sensor is in the
 sun's path the solar gain can dominate a winter afternoon; in a basement it is
@@ -529,13 +532,20 @@ being held *below* target this time.
 
 ### Fireplace and solar excess heat
 
-In outdoor-temperature spoof mode, TrueTemp can temporarily publish **25 °C**
-to request a space-heating stop when measured indoor warmth exceeds the normal
-controller's correction range. Check that the pump's own space-heating stop
-temperature is below 25 °C before testing. This does not control hot water.
-Heat-curve-offset and indoor-climate outputs do not support this pause: their
-available adjustments cannot guarantee a stop. The status attribute
-`excess_heat_supported` reports whether the selected output supports it.
+When measured indoor warmth exceeds the normal controller's correction range,
+TrueTemp can temporarily pause or reduce space heating across all output modes,
+with different capabilities:
+
+- **Outdoor spoofing** publishes **25 °C** immediately to request a
+  space-heating stop. Check that the pump's own space-heating stop temperature
+  is below 25 °C before testing.
+- **Heat-curve offset** requests the entity's lowest-heating bound, respecting
+  the configured sign inversion and the entity's supported integer range.
+- **Indoor climate** requests the entity's minimum supported temperature.
+
+Offset and room-target outputs reduce heating on a best-effort basis and cannot
+guarantee a full stop. This does not control hot water. The status attribute
+`excess_heat_supported` is `True` for all output modes.
 
 The **Fireplace / excess heat** setting under **Settings > Sun, wind, heat and price**
 is off by default. The existing
@@ -669,9 +679,9 @@ device page:
 
 | | Drifts down by | Banks heat first |
 | --- | --- | --- |
-| Comfort first | 0.5 °C | no |
-| Balanced | 1.5 °C | no |
-| Savings first | 3.0 °C | yes |
+| Comfort first | 1.0 °C | no |
+| Balanced | 2.0 °C | no |
+| Savings first | 4.0 °C | yes |
 
 **Cold caution** — how careful to be when it is properly cold. This one is
 deliberately a manual choice: coasting down is cheap, but getting the
@@ -685,8 +695,10 @@ money versus comfort, not something that can be measured off a wall.
 | Balanced | −10 °C |
 | Comfort first in the cold | −5 °C |
 
-On top of that, once a temperature band has been observed long enough to know
-how fast it recovers, the drift is limited to what can actually be bought back.
+On top of that, in cold weather (fading in below −5 °C and at full strength
+from −15 °C and colder), once a band has measured how fast it recovers while
+actively heating a cold deficit, the drift is tapered toward what can actually
+be bought back. At −5 °C and warmer this measured term stays neutral (1.0).
 
 There is one hard floor, **"never let it get colder than"** (default 18 °C). No
 amount of saving crosses it.
@@ -908,7 +920,7 @@ Indoor is the exception with more than one issue key — see
 | `price_comfort_tier` | Current price-saving preset (`low`/`mid`/`high`), mirroring `select.<name>_price_saving`. |
 | `cold_caution` | Current cold-caution preset, mirroring `select.<name>_cold_caution`. |
 | `price_response` | Price band response, 0–1 (including any 30-day historical high-price boost while inside today's expensive band), before the cold-caution and recovery-feasibility tapers are applied. |
-| `cold_brake_factor` | How much price-braking authority survives the cold (caution ramp × measured recovery feasibility), 0–1. |
+| `cold_brake_factor` | How much price-braking authority survives the cold (caution ramp × measured recovery feasibility, where recovery feasibility fades in below −5 °C, reaches full strength at −15 °C and colder, and is 1.0 in milder weather), 0–1. |
 | `allowed_sag_c` | How far indoor is currently allowed to coast below target for price. |
 | `upcoming_spike_in_min` | Minutes until a forecast price spike close enough to pre-brake for. `disabled` if price compensation is off. |
 | `precharge_active` | `True` while heat is being deliberately banked ahead of an expensive hour (Savings-first tier only). |
@@ -932,7 +944,7 @@ Indoor is the exception with more than one issue key — see
 | --- | --- |
 | `learning_progress_pct` | Overall authority ramp — how much the learner currently trusts its own corrections. |
 | `outdoor_bands_covered_pct` | Fraction of outdoor-temperature bands with at least one closed-loop sample. |
-| `authority_limit_c` | Current per-cycle offset ceiling, widening from ±1 °C to ±5 °C over the first ~3 days. |
+| `authority_limit_c` | Current per-cycle offset ceiling, widening from ±1 °C to ±5 °C over the first ~3 days (can be widened up to ±12 °C in outdoor-spoof mode via the `truetemp.set_advanced_options` action, at the same daily ramp rate). |
 | `capacity_ceiling_c` | This band's learned capacity ceiling — beyond it, spoofing further isn't shown to help. |
 | `settling_time_h` | The integrator's time constant, driven by the measured response time. |
 | `samples_learned` | Total closed-loop samples across all bands. |

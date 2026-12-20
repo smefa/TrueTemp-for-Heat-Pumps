@@ -99,6 +99,12 @@ STORAGE_VERSION = 1
 # migration hook. Bump whenever the serialized layout changes incompatibly.
 STATE_SCHEMA_VERSION = 1
 
+# Additive marker for the recovery-rate / useful-offset estimator. Payloads
+# written before version 2 could record positive-hold warming and zero-seeded
+# EWMA values into `close_rate_c_per_h` and `useful_offset_c`; clear only those
+# two fields once on load while keeping all offsets, ceilings and sample counts.
+RECOVERY_ESTIMATOR_VERSION = 2
+
 STORAGE_KEY_PREFIX = "truetemp_learner"
 
 
@@ -130,6 +136,7 @@ def serialize(
     payload: dict[str, Any] = {
         "schema_version": STATE_SCHEMA_VERSION,
         "model_version": MODEL_VERSION,
+        "recovery_estimator_version": RECOVERY_ESTIMATOR_VERSION,
         "n_bins": len(state.bins),
         "bins": [
             {
@@ -372,6 +379,13 @@ def deserialize(
         )
         return None
 
+    raw_recovery_ver = data.get("recovery_estimator_version")
+    clear_legacy_recovery = (
+        isinstance(raw_recovery_ver, bool)
+        or not isinstance(raw_recovery_ver, int)
+        or raw_recovery_ver < RECOVERY_ESTIMATOR_VERSION
+    )
+
     bins: list[OutdoorBin] = []
     try:
         for item in raw_bins:
@@ -379,8 +393,12 @@ def deserialize(
                 raise TypeError("bin entry is not a dict")
             hold = float(item["hold_offset_c"])
             ceiling = float(item["ceiling_c"])
-            useful = float(item["useful_offset_c"])
-            close_rate = float(item["close_rate_c_per_h"])
+            if clear_legacy_recovery:
+                useful = 0.0
+                close_rate = 0.0
+            else:
+                useful = float(item["useful_offset_c"])
+                close_rate = float(item["close_rate_c_per_h"])
             samples = int(item["samples"])
             if not all(math.isfinite(v) for v in (hold, ceiling, useful, close_rate)):
                 raise ValueError("non-finite bin value")

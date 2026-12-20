@@ -82,7 +82,11 @@ def test_coordinator_forecast_offsets_preserve_coverage_for_diagnostics(start_mi
     function = next(n for n in tree.body if getattr(n, "name", None) == "_forecast_offsets")
     now = datetime(2026, 11, 20, 9, 30, tzinfo=timezone.utc)
     namespace = {
-        "dt_util": SimpleNamespace(parse_datetime=datetime.fromisoformat, as_local=lambda t: t),
+        "dt_util": SimpleNamespace(
+            parse_datetime=datetime.fromisoformat,
+            as_local=lambda t: t,
+            as_utc=lambda t: t.astimezone(timezone.utc),
+        ),
         "WEATHER_LOOKAHEAD_HORIZON_HOURS": 48,
     }
     body = ast.parse("from __future__ import annotations").body + [function]
@@ -129,3 +133,151 @@ def test_weather_logging_preserves_daily_pattern_and_response_time_data(build_re
     assert record["lag_fall_events"] == 2
     assert record["weather_lookahead_reason"] == "no_increasing_heat_demand"
     assert record["wind_forecast_ms"] == [[0.0, 2.0], [1.0, 2.0]]
+
+
+def _load_weather_series_helpers():
+    import math
+    path = Path(__file__).parents[1] / "custom_components/truetemp/coordinator.py"
+    tree = ast.parse(path.read_text())
+    coord_cls = next(
+        n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == "TrueTempCoordinator"
+    )
+    fn_offsets = next(n for n in tree.body if getattr(n, "name", None) == "_forecast_offsets")
+    fn_anchor = next(
+        n for n in tree.body if getattr(n, "name", None) == "_record_and_anchor_forecast_series"
+    )
+    fn_weather = next(
+        n for n in coord_cls.body if getattr(n, "name", None) == "_weather_series"
+    )
+    namespace = {
+        "math": math,
+        "timedelta": timedelta,
+        "dt_util": SimpleNamespace(
+            parse_datetime=datetime.fromisoformat,
+            as_local=lambda t: t,
+            as_utc=lambda t: t.astimezone(timezone.utc),
+        ),
+        "WEATHER_LOOKAHEAD_HORIZON_HOURS": 36.0,
+        "FORECAST_KNOT_CACHE_PAST_HOURS": 1.0,
+        "FORECAST_KNOT_CACHE_FUTURE_HOURS": 2.0,
+        "UnitOfTemperature": SimpleNamespace(CELSIUS="°C"),
+        "UnitOfSpeed": SimpleNamespace(METERS_PER_SECOND="m/s"),
+        "TemperatureConverter": SimpleNamespace(convert=lambda v, _u1, _u2: v),
+        "SpeedConverter": SimpleNamespace(convert=lambda v, _u1, _u2: v),
+        "get_astral_observer": lambda _hass: object(),
+        "astral_elevation": lambda _obs, _dt: 30.0,
+        "astral_azimuth": lambda _obs, _dt: 180.0,
+        "solar_effect_of": lambda _el, _az, cloud: max(0.0, 1.0 - cloud / 100.0),
+        "_LOGGER": SimpleNamespace(debug=lambda *_a, **_kw: None),
+    }
+    body = (
+        ast.parse("from __future__ import annotations").body
+        + [fn_offsets, fn_anchor, fn_weather]
+    )
+    exec(compile(ast.Module(body=body, type_ignores=[]), str(path), "exec"), namespace)
+    return namespace["_weather_series"]
+
+
+def test_weather_series_caches_forecast_knot_for_mid_hour_drop_without_using_observation():
+    weather_series = _load_weather_series_helpers()
+    coord = SimpleNamespace(hass=object(), _forecast_knot_cache={})
+    # Live observation intentionally differs by +5 degC from the forecast;
+    # the cache must never leak observed attributes into the forecast series.
+    state = SimpleNamespace(
+        entity_id="weather.smhi_home",
+        attributes={"temperature": 12.0, "wind_speed": 9.0, "cloud_coverage": 95.0},
+    )
+
+    # Cold start at 09:30 with forecast starting at 10:00 (+0.5 h): stays unanchored.
+    t_0930 = datetime(2026, 12, 17, 9, 30, tzinfo=timezone.utc)
+    future_only = [
+        {
+            "datetime": "2026-12-17T10:00:00+00:00",
+            "temperature": 6.0,
+            "wind_speed": 3.0,
+            "cloud_coverage": 20.0,
+        },
+        {
+            "datetime": "2026-12-17T11:00:00+00:00",
+            "temperature": 4.0,
+            "wind_speed": 4.0,
+            "cloud_coverage": 40.0,
+        },
+    ]
+    out, wind, cloud, solar = weather_series(coord, future_only, state, t_0930, 36.0)
+    assert out[0] == (0.5, 6.0)
+    assert wind[0] == (0.5, 3.0)
+    assert cloud[0] == (0.5, 20.0)
+    assert solar[0][0] == 0.5
+
+    # At 10:30, SMHI drops 10:00 and starts at 11:00 (+0.5 h). The 10:00 knot
+    # cached at 09:30 anchors the series at -0.5 h with its forecast value (6.0),
+    # NOT the live observation (12.0).
+    t_1030 = datetime(2026, 12, 17, 10, 30, tzinfo=timezone.utc)
+    after_drop = [
+        {
+            "datetime": "2026-12-17T11:00:00+00:00",
+            "temperature": 4.0,
+            "wind_speed": 4.0,
+            "cloud_coverage": 40.0,
+        },
+        {
+            "datetime": "2026-12-17T12:00:00+00:00",
+            "temperature": 2.0,
+            "wind_speed": 5.0,
+            "cloud_coverage": 60.0,
+        },
+    ]
+    out2, wind2, cloud2, solar2 = weather_series(coord, after_drop, state, t_1030, 36.0)
+    assert out2[0] == (-0.5, 6.0)
+    assert out2[1] == (0.5, 4.0)
+    assert wind2[0] == (-0.5, 3.0)
+    assert cloud2[0] == (-0.5, 20.0)
+    assert solar2[0] == (-0.5, pytest.approx(0.8))
+
+    # Switching weather entity does not reuse knots from the old entity.
+    other_state = SimpleNamespace(entity_id="weather.met_no", attributes={})
+    out_other, _, _, _ = weather_series(coord, after_drop, other_state, t_1030, 36.0)
+    assert out_other[0] == (0.5, 4.0)
+
+    # Expired after 1 hour: at 13:05, the 11:00/12:00 knots cached at 10:30 are
+    # >1 h old and must not anchor a 14:00 forecast.
+    t_1305 = datetime(2026, 12, 17, 13, 5, tzinfo=timezone.utc)
+    later = [
+        {
+            "datetime": "2026-12-17T14:00:00+00:00",
+            "temperature": 2.0,
+            "wind_speed": 5.0,
+            "cloud_coverage": 60.0,
+        },
+    ]
+    out3, _, _, _ = weather_series(coord, later, other_state, t_1305, 36.0)
+    assert out3[0][0] == pytest.approx(55.0 / 60.0)
+
+
+def test_weather_series_cache_handles_dst_fallback_in_utc():
+    weather_series = _load_weather_series_helpers()
+    coord = SimpleNamespace(hass=object(), _forecast_knot_cache={})
+    state = SimpleNamespace(entity_id="weather.smhi_home", attributes={})
+
+    # Europe/Stockholm DST fall-back on 2026-10-25:
+    # 02:00+02:00 (00:00Z) and 02:00+01:00 (01:00Z) are distinct instants.
+    t_first_0210 = datetime.fromisoformat("2026-10-25T02:10:00+02:00")
+    first_fetch = [
+        {"datetime": "2026-10-25T02:00:00+02:00", "temperature": 8.0},
+        {"datetime": "2026-10-25T02:00:00+01:00", "temperature": 6.0},
+        {"datetime": "2026-10-25T03:00:00+01:00", "temperature": 5.0},
+    ]
+    out1, _, _, _ = weather_series(coord, first_fetch, state, t_first_0210, 36.0)
+    assert out1[0] == (pytest.approx(-10.0 / 60.0), 8.0)
+
+    # At the second 02:30+01:00 (01:30Z), SMHI drops 02:00+01:00 and starts at
+    # 03:00+01:00. The cache must anchor with 02:00+01:00 (6.0, -0.5 h), NOT
+    # the earlier 02:00+02:00 (8.0, which is 90 min old and expired).
+    t_second_0230 = datetime.fromisoformat("2026-10-25T02:30:00+01:00")
+    second_fetch = [
+        {"datetime": "2026-10-25T03:00:00+01:00", "temperature": 5.0},
+    ]
+    out2, _, _, _ = weather_series(coord, second_fetch, state, t_second_0230, 36.0)
+    assert out2[0] == (pytest.approx(-0.5), 6.0)
+    assert out2[1] == (pytest.approx(0.5), 5.0)

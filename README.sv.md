@@ -205,10 +205,11 @@ TrueTemp pausa värmen när huset redan är varmt och låta den återupptas när
 huset svalnar. Inställningen är av som standard. Solen kan ge samma effekt när
 **Sol** är aktiverat.
 
-**Innan du testar:** det fungerar bara när TrueTemp styr via pumpens
-utetemperatur, inte via kurvförskjutning eller önskad rumstemperatur.
-Pumpen måste vara inställd på att stoppa rumsvärmen under **25 °C**.
-Varmvattnet påverkas inte.
+**Innan du testar:** vid styrning via pumpens utetemperatur skickar TrueTemp
+**25 °C** och pumpen måste vara inställd på att stoppa rumsvärmen under
+**25 °C**. Vid kurvförskjutning och önskad rumstemperatur begär TrueTemp
+istället entitetens lägsta värmenivå (vilket drar ner värmen men inte kan
+garantera ett fullständigt stopp). Varmvattnet påverkas inte.
 
 Det här är en betafunktion som fortfarande behöver provas i ett riktigt hus.
 Detaljer finns i den

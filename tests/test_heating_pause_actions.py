@@ -89,6 +89,7 @@ def control():
         _pause_since_learning=False, _pause_timer_unsub=None,
         is_active=True, output_held=False, last_update_success=True, comfort_min_c=18.0,
         indoor_sensor_readings={"room": 21.0}, indoor_sensor_total_configured=1,
+        _indoor_held_sensors=frozenset(),
         entry={const.CONF_OUTDOOR_TEMP_SENSOR: "sensor.outdoor"}, hass=SimpleNamespace(
             states=SimpleNamespace(get=lambda _: SimpleNamespace(
                 last_updated=datetime.now(timezone.utc), attributes={})),
@@ -270,6 +271,33 @@ def test_indoor_pause_uses_minimum_supported_room_target(control):
     instance._entity_bounds = lambda *args: (7, 30)
     asyncio.run(instance.async_pause_heating())
     asyncio.run(instance._async_push_output(instance._apply_heating_pause(result())))
+    assert instance.hass.services.async_call.call_args.args[:3] == (
+        "climate", "set_temperature", {"entity_id": "climate.room", "temperature": 7},
+    )
+    instance._async_push_ohmonwifi.assert_not_awaited()
+
+
+@pytest.mark.parametrize("invert, expected", [(False, -10), (True, 10)])
+def test_excess_heat_offset_mode_uses_lowest_heating_bound(control, invert, expected):
+    instance, _, _ = control
+    instance.output_mode = const.OUTPUT_MODE_HEAT_CURVE_OFFSET
+    instance.heat_curve_offset_invert = invert
+    output = instance._apply_heating_pause(replace(result(), excess_heat_source="fireplace"))
+    assert "not guaranteed" in output.reason
+    asyncio.run(instance._async_push_output(output))
+    assert instance.hass.services.async_call.call_args.args[2] == {
+        "entity_id": "number.offset", "value": expected,
+    }
+    instance._async_push_ohmonwifi.assert_not_awaited()
+
+
+def test_excess_heat_indoor_mode_uses_minimum_supported_room_target(control):
+    instance, _, _ = control
+    instance.output_mode = const.OUTPUT_MODE_INDOOR_CLIMATE
+    instance._entity_bounds = lambda *args: (7, 30)
+    output = instance._apply_heating_pause(replace(result(), excess_heat_source="solar"))
+    assert "not guaranteed" in output.reason
+    asyncio.run(instance._async_push_output(output))
     assert instance.hass.services.async_call.call_args.args[:3] == (
         "climate", "set_temperature", {"entity_id": "climate.room", "temperature": 7},
     )

@@ -377,6 +377,14 @@ COLD_CAUTION_HIGH = "high"
 # Over how many degrees above the floor braking authority ramps back to full.
 COLD_CAUTION_RAMP_C = 8.0
 
+# Outdoor temperature range over which measured recovery feasibility fades in.
+# At or above `COLD_FEASIBILITY_OFF_C` recovery feasibility is neutral (1.0):
+# mild-weather close rates reflect gentle modulated operation, not pump
+# capacity limits. Below `COLD_FEASIBILITY_OFF_C` it fades linearly in,
+# reaching full weight at `COLD_FEASIBILITY_FULL_C` and colder.
+COLD_FEASIBILITY_OFF_C = -5.0
+COLD_FEASIBILITY_FULL_C = -15.0
+
 
 @dataclass(frozen=True)
 class ColdCaution:
@@ -411,21 +419,30 @@ def cold_brake_factor(
        linearly back to full over `COLD_CAUTION_RAMP_C` degrees above it. This
        works from the first cycle on a fresh install, with nothing learned.
 
-    2. Measured recovery feasibility. Once the current outdoor bin has observed
-       how fast it actually closes an error at high offset, the sag is limited
-       to what can genuinely be bought back — the question the old three-knob
-       hand-drawn taper was approximating. With no measurement yet this
-       contributes 1.0, i.e. it does not taper on evidence it does not have,
-       leaving the caution ramp in sole charge.
+    2. Measured recovery feasibility, active only in cold weather. Once a cold
+       outdoor bin has observed how fast it actually closes a heating deficit
+       at high offset, the sag is tapered toward what can be bought back. It
+       applies in full at or below `COLD_FEASIBILITY_FULL_C`, fades linearly to
+       neutral by `COLD_FEASIBILITY_OFF_C`, and is 1.0 in milder weather (or
+       when no measurement exists yet), leaving the caution ramp in sole charge.
     """
     if outdoor_c <= caution.floor_c:
         return 0.0
     ramp = _clamp((outdoor_c - caution.floor_c) / COLD_CAUTION_RAMP_C, 0.0, 1.0)
-    if recoverable_sag_c > 0.0 and tier_max_sag_c > 0.0:
+    feasibility_weight = _clamp(
+        (COLD_FEASIBILITY_OFF_C - outdoor_c)
+        / (COLD_FEASIBILITY_OFF_C - COLD_FEASIBILITY_FULL_C),
+        0.0,
+        1.0,
+    )
+    if feasibility_weight > 0.0 and recoverable_sag_c > 0.0 and tier_max_sag_c > 0.0:
         feasibility = _clamp(recoverable_sag_c / tier_max_sag_c, 0.0, 1.0)
+        feasibility_factor = 1.0 - feasibility_weight * (
+            1.0 - feasibility**caution.exponent
+        )
     else:
-        feasibility = 1.0
-    return _clamp(ramp * (feasibility**caution.exponent), 0.0, 1.0)
+        feasibility_factor = 1.0
+    return _clamp(ramp * feasibility_factor, 0.0, 1.0)
 
 
 # --- Forecast-relative price band ------------------------------------------

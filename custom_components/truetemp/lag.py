@@ -164,8 +164,9 @@ EVENT_MIN_MOVE_C = 0.15
 # the reading would measure the ramp rather than the house.
 EVENT_MAX_STEPS = 8
 # The indoor response must exceed this to be distinguishable from sensor
-# quantisation, which is typically 0.1 degC.
-MIN_RESPONSE_C = 0.08
+# quantisation (typically 0.1 degC). At 0.25 degC the 50% half-response
+# crossing is >= 0.125 degC, so a single 0.1 degC LSB flip cannot trigger it.
+MIN_RESPONSE_C = 0.25
 # Fraction of the eventual response that counts as "has taken effect".
 RESPONSE_FRACTION = 0.5
 # Clean readings are kept this long (8 weeks) so rare events accumulate, but a
@@ -374,9 +375,10 @@ def _response_steps(
         return None
     if not rising and total > -MIN_RESPONSE_C:
         return None
+    direction = 1.0 if rising else -1.0
     threshold = abs(total) * RESPONSE_FRACTION
     for offset_steps in range(1, window + 1):
-        if abs(indoors[start + offset_steps] - baseline) >= threshold:
+        if (indoors[start + offset_steps] - baseline) * direction >= threshold:
             return offset_steps
     return None
 

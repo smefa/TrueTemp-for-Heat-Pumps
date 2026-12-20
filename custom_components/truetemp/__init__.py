@@ -194,6 +194,11 @@ async def async_setup_entry(hass: HomeAssistant, entry: TrueTempConfigEntry) -> 
         async def _async_source_state_changed(
             event: Event[EventStateChangedData],
         ) -> None:
+            coordinator.record_indoor_state_change(
+                event.data["entity_id"],
+                event.data.get("old_state"),
+                event.data.get("new_state"),
+            )
             await coordinator.async_request_refresh()
 
         entry.async_on_unload(

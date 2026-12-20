@@ -215,6 +215,27 @@ class TestEstimate:
         assert result.rise_hours == result.rise_minutes / 60.0
         assert result.fall_hours == result.fall_minutes / 60.0
 
+    def test_response_steps_ignores_wrong_direction_excursion(self):
+        # Rise event (+0.4 degC by window end, threshold +0.2): a -0.3 dip at
+        # step 1 must NOT trigger a 1-step response; true crossing is step 5.
+        rise_series = (20.0, 19.7, 20.0, 20.1, 20.15, 20.2, 20.4)
+        assert lag._response_steps(rise_series, 0, 6, rising=True) == 5
+
+        # Fall event (-0.4 degC by window end, threshold -0.2): a +0.3 spike at
+        # step 1 must NOT trigger a 1-step response; true crossing is step 4.
+        fall_series = (20.0, 20.3, 20.0, 19.9, 19.8, 19.7, 19.6)
+        assert lag._response_steps(fall_series, 0, 6, rising=False) == 4
+
+    def test_response_steps_rejects_single_quantisation_tick(self):
+        # 0.1 degC and 0.2 degC moves are below MIN_RESPONSE_C (0.25 degC) so
+        # a single 0.1 degC sensor tick cannot manufacture a 15-min reading.
+        assert lag._response_steps((20.0, 19.9, 19.9, 19.9), 0, 3, rising=False) is None
+        assert lag._response_steps((20.0, 20.1, 20.1, 20.1), 0, 3, rising=True) is None
+        assert lag._response_steps((20.0, 19.9, 19.8, 19.8), 0, 3, rising=False) is None
+        # A real 0.3 degC move crosses the 0.15 degC half-response at step 2.
+        assert lag._response_steps((20.0, 19.9, 19.8, 19.7), 0, 3, rising=False) == 2
+        assert lag._response_steps((20.0, 20.1, 20.2, 20.3), 0, 3, rising=True) == 2
+
 
 class TestCleanReadings:
     def test_clean_isolated_events_become_readings(self):

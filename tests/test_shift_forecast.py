@@ -174,6 +174,36 @@ class TestForecast:
         # Forced to the 25 °C ceiling: offset = 25 - raw.
         assert result.offsets_c[20] == pytest.approx(25.0 - warm)
 
+    def test_recoverable_sag_follows_forecast_outdoor_bin(self):
+        """A mild-weather live recoverable_sag_c must not leak into a colder
+        forecast hour when recoverable_sag_at provides per-bin evidence."""
+        slots = spiky_slots(peak_hour=10, hours=24)
+        # Forecast is -16 °C at hour 10; low cold caution has ramp=(-16--20)/8=0.5.
+        outdoor = ((0.0, 2.0), (10.0, -16.0), (24.0, -16.0))
+        params = make_params(
+            enable_price_compensation=True,
+            price_comfort_tier="high",
+            cold_caution="low",
+        )
+        # Base inputs carry a tiny mild-weather recoverable sag (0.4 °C), while
+        # the cold bin has no measured limit (0.0 -> neutral feasibility).
+        with_lookup = run(
+            base_inputs=make_inputs(raw_outdoor_temp_c=2.0, recoverable_sag_c=0.4),
+            params=params,
+            outdoor_forecast=outdoor,
+            price_slots=slots,
+            recoverable_sag_at=lambda o: 0.4 if o > -5.0 else 0.0,
+            hours=24,
+        )
+        without_lookup = run(
+            base_inputs=make_inputs(raw_outdoor_temp_c=2.0, recoverable_sag_c=0.4),
+            params=params,
+            outdoor_forecast=outdoor,
+            price_slots=slots,
+            hours=24,
+        )
+        assert with_lookup.offsets_c[10] > without_lookup.offsets_c[10]
+
 
 class TestLearnerForecastOffset:
     def test_fresh_learner_forecasts_zero(self):

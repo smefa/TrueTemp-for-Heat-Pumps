@@ -138,7 +138,7 @@
           "enable_solar_input": "Backar av lite när solen värmer huset. Slå bara på detta om din inomhusgivare — eller, med fler än en konfigurerad, deras kombinerade avläsning — sitter någonstans dit solen faktiskt når. En givare i en källare, ett norrvänt rum eller en hall ser aldrig solinstrålningen, så detta skulle sänka temperaturen för en uppvärmning som inget du mäter kan bekräfta. Pausar även rumsvärmen vid uppmätt övervärme från solen (endast simulerad utetemperatur), med både snabba och långsamma villkor.",
           "enable_wind_input": "Lägger till lite när vind drar ut värme ur huset. Låt detta vara avstängt om du inte har ett äldre, dragigt hus som du märker blir kallare i hård vind. Ett rimligt tätt hus reagerar knappt på vind, och att kompensera för en effekt som inte finns lägger bara till brus.",
           "enable_weather_lookahead": "Börjar värma lite hårdare innan en kallfront eller tilltagande vind faktiskt kommer, i stället för att vänta tills huset hunnit svalna. Solen fungerar tvärtom: värmen hålls tillbaka innan ett solskensskov kommer, så att huset inte överhettas när solens egen värme väl är här. Vardera effekt tonar ut när dess förändring är här. Kräver väderprognosentiteten ovan.",
-          "enable_excess_heat": "Pausa rumsvärmen automatiskt vid uppmätt överskottsvärme. Av som standard. Endast simulerad utetemperatur; pumpens värmestopp måste ligga under 25°C.",
+          "enable_excess_heat": "Pausa eller dra ner rumsvärmen automatiskt vid uppmätt överskottsvärme. Av som standard. Skickar 25°C vid simulerad utetemperatur (pumpens värmestopp måste ligga under 25°C), eller begär minimal värme vid kurvförskjutning och önskad rumstemperatur (fullt stopp garanteras inte).",
           "excess_heat_margin_c": "Grader över börvärdet för det långsamma villkoret på 45 minuter. Snabbvillkor: +1°C i 15 minuter med minst 1°C/timmes ökning."
         }
       },
@@ -442,6 +442,12 @@
     },
     "vacation_service_overlap": {
       "message": "Den här planens tidsfönster överlappar en annan aktiverad plan. Justera datumen eller tiderna, eller inaktivera en av dem."
+    },
+    "service_advanced_options_empty": {
+      "message": "Ange minst en avancerad inställning att ändra, eller sätt reset_to_defaults till sant."
+    },
+    "service_max_authority_spoof_only": {
+      "message": "En maximal offset över 5,0 °C stöds bara i läget för utomhustemperatur-spoofing."
     }
   },
   "services": {
@@ -512,6 +518,15 @@
         "config_entry_id": { "name": "Zon", "description": "Vilken TrueTemp-zon som ska uppdateras." },
         "id": { "name": "Plan-ID", "description": "Planen som ska flyttas." },
         "direction": { "name": "Riktning", "description": "up eller down." }
+      }
+    },
+    "set_advanced_options": {
+      "name": "Ange avancerade inställningar",
+      "description": "Ändra expertinställningar som medvetet hålls utanför det vanliga gränssnittet. Aktiva åsidosättningar visas i diagnostiken.",
+      "fields": {
+        "config_entry_id": { "name": "Zon", "description": "Vilken TrueTemp-zon som ska uppdateras." },
+        "max_authority_c": { "name": "Maximal offset (°C)", "description": "Maximal inlärd offset-auktoritet (5,0–12,0 °C, standard 5,0 °C). Endast i läget för utomhustemperatur-spoofing. Ett bredare spann låter TrueTemp kompensera längre utan att ändra värmepumpens kurva, med högre risk för elpatron, sommarstopp eller integreringssvängning." },
+        "reset_to_defaults": { "name": "Återställ till standard", "description": "Rensa alla avancerade åsidosättningar på zonen och återgå till TrueTemps standardvärden." }
       }
     }
   }

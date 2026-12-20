@@ -117,7 +117,9 @@ from .const import (
     CONF_OUTPUT_NUMBER_ENTITY,
     CONF_PRICE_SIGNIFICANCE_FLOOR,
     CONF_VACATION_PLANS,
+    CONF_MAX_AUTHORITY_C,
     CONF_WEATHER_ENTITY,
+    DATA_LIVE_OPTIONS_SKIP_RELOAD,
     DEFAULT_COMFORT_MIN_C,
     DEFAULT_ENABLE_DATA_LOGGING,
     DEFAULT_ENABLE_PRICE_COMPENSATION,
@@ -129,10 +131,13 @@ from .const import (
     DEFAULT_INDOOR_AGGREGATION,
     DEFAULT_INDOOR_SENSOR_MAX_AGE_HOURS,
     DEFAULT_INDOOR_TARGET_TEMPERATURE,
+    DEFAULT_MAX_AUTHORITY_C,
     DEFAULT_OUTPUT_MODE,
     DEFAULT_PRICE_SIGNIFICANCE_FLOOR,
     DOMAIN,
     LEARNER_STEP_SECONDS,
+    MAX_CONFIGURABLE_AUTHORITY_C,
+    MIN_CONFIGURABLE_AUTHORITY_C,
     OUTPUT_MODE_HEAT_CURVE_OFFSET,
     OUTPUT_MODE_INDOOR_CLIMATE,
     OUTPUT_MODE_OUTDOOR_SPOOF,
@@ -201,7 +206,6 @@ from .lag import (
     push as lag_push,
 )
 from .learner import (
-    MAX_AUTHORITY_C,
     SPOOF_PER_INDOOR_C,
     TAU_I_LAG_MULTIPLE,
     LearnerInputs,
@@ -210,9 +214,12 @@ from .learner import (
     initial_state as learner_initial_state,
     forecast_hold_offset,
     bands_learned_at,
+    bin_index_for,
     recoverable_sag_c,
+    refresh_proportional as learner_refresh_proportional,
     reset_bin as learner_reset_bin,
     step as learner_step,
+    widen_unlearned_ceilings as learner_widen_unlearned_ceilings,
 )
 from .learner_store import (
     STORAGE_VERSION as LEARNER_STORAGE_VERSION,
@@ -302,8 +309,22 @@ INDOOR_CLIMATE_FALLBACK_MAX_C = 35.0
 ATTR_TARGET_TEMP_STEP = "target_temp_step"
 
 # Tolerance on the learner cadence. HA's scheduler jitters by a second or two,
-# and demanding the full interval would drop roughly every other step.
-LEARNER_STEP_TOLERANCE = 0.9
+# and demanding the full interval would drop roughly every other step. 0.98
+# gives 18 s of margin on 15 min without opening a wide window for sensor
+# events to step the learner early.
+LEARNER_STEP_TOLERANCE = 0.98
+
+# Grace window for a transiently `unavailable`/`unknown` indoor sensor before
+# dropping it from the aggregate, raising Repairs, or wiping the lag buffer.
+# Timed from the start of the outage, while still enforcing `max_age_hours`
+# on the original valid reading.
+INDOOR_SENSOR_UNAVAILABLE_GRACE_SECONDS = 180.0
+
+# Window of hourly forecast knots cached per (weather entity, field) so a
+# mid-hour publish that drops the current hour (e.g. SMHI) keeps its own
+# forecast-only reference knot without falling back to live observations.
+FORECAST_KNOT_CACHE_PAST_HOURS = 1.0
+FORECAST_KNOT_CACHE_FUTURE_HOURS = 2.0
 
 # How far ahead to keep forecast entries for the weather lookahead. A fetch
 # bound, not a control coefficient: the pre-ramp's real window is the MEASURED
@@ -376,7 +397,7 @@ def _forecast_offsets(
             value = convert(float(raw))
         except (TypeError, ValueError):
             continue
-        hours = (dt_util.as_local(when) - now).total_seconds() / 3600.0
+        hours = (dt_util.as_utc(when) - dt_util.as_utc(now)).total_seconds() / 3600.0
         if hours > horizon_h:
             continue
         offsets.append((hours, value))
@@ -391,6 +412,73 @@ def _forecast_offsets(
     if last_past > 0:
         offsets = offsets[last_past:]
     return tuple(offsets)
+
+
+def _record_and_anchor_forecast_series(
+    cache: dict[tuple[str, str], dict[datetime, float]],
+    entity_id: str,
+    field: str,
+    entries: list,
+    series: tuple[tuple[float, float], ...] | None,
+    now: datetime,
+    convert: Callable[[float], float],
+) -> tuple[tuple[float, float], ...] | None:
+    """Cache recent hourly forecast knots and anchor a mid-hour gap.
+
+    Some weather integrations (e.g. SMHI) drop the current hour from their
+    hourly forecast mid-hour, leaving `series[0][0]` in `(0, 1]` hours. When
+    that happens, prepend the most recent cached forecast knot for the same
+    `(entity_id, field)` with its original timestamp (within the past hour)
+    so interpolation stays forecast-only and never mixes live observations
+    with forecast values.
+    """
+    for stale_key in [k for k in cache if k[0] != entity_id]:
+        del cache[stale_key]
+
+    key = (entity_id, field)
+    bucket = cache.setdefault(key, {})
+    now_utc = dt_util.as_utc(now)
+    for entry in entries:
+        if not isinstance(entry, dict):
+            continue
+        raw = entry.get(field)
+        when = entry.get("datetime")
+        if raw is None or when is None:
+            continue
+        if isinstance(when, str):
+            when = dt_util.parse_datetime(when)
+        if when is None:
+            continue
+        try:
+            value = convert(float(raw))
+        except (TypeError, ValueError):
+            continue
+        if not math.isfinite(value):
+            continue
+        utc_when = dt_util.as_utc(when)
+        hours = (utc_when - now_utc).total_seconds() / 3600.0
+        if -FORECAST_KNOT_CACHE_PAST_HOURS <= hours <= FORECAST_KNOT_CACHE_FUTURE_HOURS:
+            bucket[utc_when] = value
+
+    min_dt = now_utc - timedelta(hours=FORECAST_KNOT_CACHE_PAST_HOURS)
+    max_dt = now_utc + timedelta(hours=FORECAST_KNOT_CACHE_FUTURE_HOURS + 1.0)
+    for dt_key in [k for k in bucket if k < min_dt or k > max_dt]:
+        del bucket[dt_key]
+    if not bucket:
+        cache.pop(key, None)
+        return series
+
+    if series and 0.0 < series[0][0] <= FORECAST_KNOT_CACHE_PAST_HOURS:
+        past_knots = [
+            (dt_key, val)
+            for dt_key, val in bucket.items()
+            if min_dt <= dt_key <= now_utc
+        ]
+        if past_knots:
+            latest_dt, latest_val = max(past_knots, key=lambda item: item[0])
+            hours = (latest_dt - now_utc).total_seconds() / 3600.0
+            series = ((hours, latest_val), *series)
+    return series
 
 
 def _entry_value(entry: ConfigEntry, key: str, default):
@@ -446,7 +534,7 @@ class TrueTempCoordinator(DataUpdateCoordinator[HeuristicResult]):
         # The offset table and the lag buffer are the only things this
         # integration learns. Both are persisted; neither is ever invalidated
         # by a configuration change, unlike the estimator state this replaced.
-        self.learner_state: LearnerState = learner_initial_state()
+        self.learner_state: LearnerState = learner_initial_state(self.max_authority_c)
         self.lag_state: LagState = lag_initial_state(UPDATE_INTERVAL_MINUTES)
         self.learner_result: LearnerResult | None = None
         self.lag_result: LagResult | None = None
@@ -454,6 +542,8 @@ class TrueTempCoordinator(DataUpdateCoordinator[HeuristicResult]):
         self.daily_pattern_state: DailyPatternState = daily_pattern_initial_state()
         self.daily_pattern_result: DailyPatternResult | None = None
         self._learner_last_step_s: float | None = None
+        self._learner_result_target_c: float | None = None
+        self._learner_proportional_pending: bool = False
         # `is_active` as the last learner step saw it. The learner runs on a
         # 15-minute clock, so after a toggle its result still describes the old
         # state; the sensor compares this to the live flag.
@@ -631,6 +721,18 @@ class TrueTempCoordinator(DataUpdateCoordinator[HeuristicResult]):
         self._pause_since_learning = False
         self._pause_timer_unsub: Callable[[], None] | None = None
         entry.async_on_unload(self._cancel_pause_timer)
+        # Transient indoor-sensor dropout grace: holds the last valid reading
+        # for continuity during brief `unavailable`/`unknown` blips, timed from
+        # the start of the outage, while keeping held sensors out of learning,
+        # lag, and pause/excess-heat readiness.
+        self._indoor_last_valid: dict[str, tuple[float, datetime]] = {}
+        self._indoor_outage_since: dict[str, float] = {}
+        self._indoor_held_sensors: frozenset[str] = frozenset()
+        self._indoor_grace_timer_unsub: Callable[[], None] | None = None
+        entry.async_on_unload(self._cancel_indoor_grace_timer)
+        # Bounded cache of recent hourly forecast knots keyed by
+        # `(weather_entity_id, field)` -> `{local_dt: converted_value}`.
+        self._forecast_knot_cache: dict[tuple[str, str], dict[datetime, float]] = {}
 
         # The exact price forecast this cycle's decision used, stashed for the
         # data logger — forecasts get revised, so realised prices are not a
@@ -666,11 +768,12 @@ class TrueTempCoordinator(DataUpdateCoordinator[HeuristicResult]):
 
         Note this only republishes: learning still advances on its own clock.
         """
-        keys = (
+        keys: list[str] = [
             CONF_OUTDOOR_TEMP_SENSOR,
             CONF_INDOOR_TEMP_SENSOR,
-            CONF_NORDPOOL_PRICE_ENTITY,
-        )
+        ]
+        if self.price_enabled:
+            keys.append(CONF_NORDPOOL_PRICE_ENTITY)
         single_ids = (
             entity_id
             for entity_id in (_entry_value(self.entry, key, None) for key in keys)
@@ -759,6 +862,24 @@ class TrueTempCoordinator(DataUpdateCoordinator[HeuristicResult]):
     @property
     def output_mode(self) -> str:
         return _entry_value(self.entry, CONF_OUTPUT_MODE, DEFAULT_OUTPUT_MODE)
+
+    @property
+    def max_authority_c(self) -> float:
+        """Maximum learned offset magnitude (°C).
+
+        Only `outdoor_temp_spoof` honours a widened override; other output
+        modes always stay at `DEFAULT_MAX_AUTHORITY_C` (5.0 °C).
+        """
+        if self.output_mode != OUTPUT_MODE_OUTDOOR_SPOOF:
+            return DEFAULT_MAX_AUTHORITY_C
+        raw = _entry_value(self.entry, CONF_MAX_AUTHORITY_C, DEFAULT_MAX_AUTHORITY_C)
+        try:
+            value = float(raw)
+        except (TypeError, ValueError):
+            return DEFAULT_MAX_AUTHORITY_C
+        if not math.isfinite(value):
+            return DEFAULT_MAX_AUTHORITY_C
+        return max(MIN_CONFIGURABLE_AUTHORITY_C, min(MAX_CONFIGURABLE_AUTHORITY_C, value))
 
     @property
     def output_number_entity_id(self) -> str | None:
@@ -1045,11 +1166,12 @@ class TrueTempCoordinator(DataUpdateCoordinator[HeuristicResult]):
             and indoor_ok
             and indoor_temp_c is not None
         ):
-            at_full_range = learner.authority_c >= MAX_AUTHORITY_C - 1e-9
+            max_auth = self.max_authority_c
+            at_full_range = learner.authority_c >= max_auth - 1e-9
             error_c = self._effective_target_c - indoor_temp_c
-            if at_full_range and learner.offset_c <= -MAX_AUTHORITY_C + CURVE_LIMIT_MARGIN_C:
+            if at_full_range and learner.offset_c <= -max_auth + CURVE_LIMIT_MARGIN_C:
                 side = "max" if error_c > CURVE_LIMIT_ERROR_C else None
-            elif at_full_range and learner.offset_c >= MAX_AUTHORITY_C - CURVE_LIMIT_MARGIN_C:
+            elif at_full_range and learner.offset_c >= max_auth - CURVE_LIMIT_MARGIN_C:
                 side = "min" if error_c < -CURVE_LIMIT_ERROR_C else None
 
         if side is None:
@@ -1088,6 +1210,88 @@ class TrueTempCoordinator(DataUpdateCoordinator[HeuristicResult]):
 
     # --- Source reads --------------------------------------------------------
 
+    def _cancel_indoor_grace_timer(self) -> None:
+        if self._indoor_grace_timer_unsub is not None:
+            self._indoor_grace_timer_unsub()
+            self._indoor_grace_timer_unsub = None
+
+    def _schedule_indoor_grace_timer(self, delay_s: float) -> None:
+        self._cancel_indoor_grace_timer()
+        self._indoor_grace_timer_unsub = async_call_later(
+            self.hass, max(1.0, delay_s + 0.1), self._async_indoor_grace_expired
+        )
+
+    async def _async_indoor_grace_expired(self, _now: datetime) -> None:
+        self._indoor_grace_timer_unsub = None
+        await self.async_request_refresh()
+
+    def record_indoor_state_change(
+        self, entity_id: str, old_state: State | None, new_state: State | None
+    ) -> None:
+        """Capture the prior valid reading and outage start on a watched indoor
+        sensor transition so grace is timed from the outage itself rather than
+        from the previous coordinator refresh."""
+        primary_id = _entry_value(self.entry, CONF_INDOOR_TEMP_SENSOR, None)
+        extra_ids = _entry_value(self.entry, CONF_INDOOR_TEMP_SENSORS_EXTRA, [])
+        if not primary_id or entity_id not in (primary_id, *extra_ids):
+            return
+        if new_state is None:
+            self._indoor_outage_since.pop(entity_id, None)
+            self._indoor_last_valid.pop(entity_id, None)
+            return
+        if not _state_is_usable(new_state):
+            if old_state is not None and _state_is_usable(old_state):
+                old_val = _as_float(old_state)
+                if old_val is not None and math.isfinite(old_val):
+                    unit = old_state.attributes.get(
+                        "unit_of_measurement", UnitOfTemperature.CELSIUS
+                    )
+                    old_c = TemperatureConverter.convert(
+                        old_val, unit, UnitOfTemperature.CELSIUS
+                    )
+                    if math.isfinite(old_c):
+                        old_seen = (
+                            getattr(old_state, "last_reported", None)
+                            or old_state.last_updated
+                        )
+                        existing = self._indoor_last_valid.get(entity_id)
+                        if existing is None or old_seen >= existing[1]:
+                            self._indoor_last_valid[entity_id] = (old_c, old_seen)
+            # Start grace on the first invalid transition only; do not renew on
+            # `unknown` -> `unavailable` or repeated invalid events.
+            self._indoor_outage_since.setdefault(entity_id, time.monotonic())
+            return
+
+        # Recovery transition: clear the outage clock immediately so a rapid
+        # `unavailable -> valid -> unavailable` sequence during coalesced
+        # refreshes starts a fresh grace window on the second outage.
+        new_val = _as_float(new_state)
+        if new_val is not None and math.isfinite(new_val):
+            unit = new_state.attributes.get(
+                "unit_of_measurement", UnitOfTemperature.CELSIUS
+            )
+            new_c = TemperatureConverter.convert(
+                new_val, unit, UnitOfTemperature.CELSIUS
+            )
+            if math.isfinite(new_c):
+                new_seen = (
+                    getattr(new_state, "last_reported", None)
+                    or new_state.last_updated
+                )
+                max_age_hours = float(
+                    _entry_value(
+                        self.entry,
+                        CONF_INDOOR_SENSOR_MAX_AGE_HOURS,
+                        DEFAULT_INDOOR_SENSOR_MAX_AGE_HOURS,
+                    )
+                    or 0
+                )
+                if max_age_hours <= 0 or (
+                    dt_util.utcnow() - new_seen <= timedelta(hours=max_age_hours)
+                ):
+                    self._indoor_last_valid[entity_id] = (new_c, new_seen)
+                    self._indoor_outage_since.pop(entity_id, None)
+
     def _read_indoor_temp_c(
         self,
     ) -> tuple[
@@ -1097,26 +1301,37 @@ class TrueTempCoordinator(DataUpdateCoordinator[HeuristicResult]):
         readings_by_id).
 
         `contributing` is the set of configured entity ids that had a usable
-        reading this cycle — 0-3 members. `missing` is configured entity ids
-        with no state object at all (renamed, or its integration removed —
-        never self-heals). `unavailable` is configured entity ids that have a
-        state object but it is not usable (unavailable/unknown/non-numeric —
-        typically self-heals). The two are disjoint and `contributing |
-        missing | unavailable` is every configured entity id. `readings_by_id`
-        holds the per-sensor converted degC value for every entity id in
-        `contributing`, so the spread between rooms is visible downstream
-        (§2.6) without a second read of the state machine. Soft-degrades:
-        without any usable reading the learner freezes and holds its last
-        offset, which is a safe hold rather than a failure. See
+        reading this cycle — 0-3 members (including any sensor held within its
+        transient-dropout grace window for display/output continuity; held ids
+        are also tracked in `self._indoor_held_sensors` so learning, lag, and
+        pause/excess-heat readiness never treat held data as fresh evidence).
+        `missing` is configured entity ids with no state object at all
+        (renamed, or its integration removed — never self-heals). `unavailable`
+        is configured entity ids that have a state object but it is not usable
+        (unavailable/unknown/non-numeric — typically self-heals). The two are
+        disjoint and `contributing | missing | unavailable` is every configured
+        entity id. `readings_by_id` holds the per-sensor converted degC value
+        for every entity id in `contributing`, so the spread between rooms is
+        visible downstream (§2.6) without a second read of the state machine.
+        Soft-degrades: without any usable reading the learner freezes and holds
+        its last offset, which is a safe hold rather than a failure. See
         docs/plan_multi_indoor_sensor.md.
         """
         primary_id = _entry_value(self.entry, CONF_INDOOR_TEMP_SENSOR, None)
         if not primary_id:
+            self._indoor_held_sensors = frozenset()
+            self._cancel_indoor_grace_timer()
             self._problems.problem(
                 "indoor_config", "No indoor temperature sensor configured"
             )
             return None, False, frozenset(), frozenset(), frozenset(), {}
         extra_ids = _entry_value(self.entry, CONF_INDOOR_TEMP_SENSORS_EXTRA, [])
+        configured_ids = (primary_id, *extra_ids)
+        configured_set = set(configured_ids)
+        for stale_id in [k for k in self._indoor_last_valid if k not in configured_set]:
+            del self._indoor_last_valid[stale_id]
+        for stale_id in [k for k in self._indoor_outage_since if k not in configured_set]:
+            del self._indoor_outage_since[stale_id]
         mode = _entry_value(self.entry, CONF_INDOOR_AGGREGATION, DEFAULT_INDOOR_AGGREGATION)
 
         max_age_hours = float(
@@ -1131,11 +1346,17 @@ class TrueTempCoordinator(DataUpdateCoordinator[HeuristicResult]):
         contributing: set[str] = set()
         missing: set[str] = set()
         unavailable: set[str] = set()
+        held: set[str] = set()
+        earliest_grace_remaining: float | None = None
+        now_mono = time.monotonic()
+        now_utc = dt_util.utcnow()
         quiet = self._starting_up
-        for entity_id in (primary_id, *extra_ids):
+        for entity_id in configured_ids:
             key = f"indoor:{entity_id}"
             state = self.hass.states.get(entity_id)
             if state is None:
+                self._indoor_outage_since.pop(entity_id, None)
+                self._indoor_last_valid.pop(entity_id, None)
                 self._problems.problem(
                     key,
                     "Indoor temperature sensor %s does not exist",
@@ -1146,17 +1367,44 @@ class TrueTempCoordinator(DataUpdateCoordinator[HeuristicResult]):
                 missing.add(entity_id)
                 continue
             if not _state_is_usable(state):
+                outage_start = self._indoor_outage_since.setdefault(entity_id, now_mono)
+                grace_remaining = INDOOR_SENSOR_UNAVAILABLE_GRACE_SECONDS - (
+                    now_mono - outage_start
+                )
+                cached = self._indoor_last_valid.get(entity_id)
+                if (
+                    cached is not None
+                    and grace_remaining > 0.0
+                    and math.isfinite(cached[0])
+                ):
+                    age_remaining = (
+                        max_age_hours * 3600.0 - (now_utc - cached[1]).total_seconds()
+                        if max_age_hours > 0
+                        else grace_remaining
+                    )
+                    remaining = min(grace_remaining, age_remaining)
+                    if remaining > 0.0:
+                        readings_by_id[entity_id] = cached[0]
+                        contributing.add(entity_id)
+                        held.add(entity_id)
+                        earliest_grace_remaining = (
+                            remaining
+                            if earliest_grace_remaining is None
+                            else min(earliest_grace_remaining, remaining)
+                        )
+                        continue
                 self._problems.problem(
                     key, "Indoor temperature sensor %s is unavailable", entity_id, quiet=quiet
                 )
                 unavailable.add(entity_id)
                 continue
+            last_seen = getattr(state, "last_reported", None) or state.last_updated
             if max_age_hours > 0:
                 # `last_reported`, as for the outdoor sensor: a steady but
                 # alive sensor passes, one that stopped reporting does not.
-                last_seen = getattr(state, "last_reported", None) or state.last_updated
-                age = dt_util.utcnow() - last_seen
+                age = now_utc - last_seen
                 if age > timedelta(hours=max_age_hours):
+                    self._indoor_outage_since.pop(entity_id, None)
                     self._problems.problem(
                         key,
                         "Indoor temperature sensor %s has not reported for %.1f h "
@@ -1169,7 +1417,8 @@ class TrueTempCoordinator(DataUpdateCoordinator[HeuristicResult]):
                     unavailable.add(entity_id)
                     continue
             value = _as_float(state)
-            if value is None:
+            if value is None or not math.isfinite(value):
+                self._indoor_outage_since.pop(entity_id, None)
                 self._problems.problem(
                     key,
                     "Indoor temperature sensor %s has no numeric state",
@@ -1179,13 +1428,32 @@ class TrueTempCoordinator(DataUpdateCoordinator[HeuristicResult]):
                 unavailable.add(entity_id)
                 continue
             unit = state.attributes.get("unit_of_measurement", UnitOfTemperature.CELSIUS)
-            readings_by_id[entity_id] = TemperatureConverter.convert(
+            value_c = TemperatureConverter.convert(
                 value, unit, UnitOfTemperature.CELSIUS
             )
+            if not math.isfinite(value_c):
+                self._indoor_outage_since.pop(entity_id, None)
+                self._problems.problem(
+                    key,
+                    "Indoor temperature sensor %s has no numeric state",
+                    entity_id,
+                    quiet=quiet,
+                )
+                unavailable.add(entity_id)
+                continue
+            self._indoor_last_valid[entity_id] = (value_c, last_seen)
+            self._indoor_outage_since.pop(entity_id, None)
+            readings_by_id[entity_id] = value_c
             contributing.add(entity_id)
             self._problems.resolved(
                 key, "Indoor temperature sensor %s is available again", entity_id
             )
+
+        self._indoor_held_sensors = frozenset(held)
+        if earliest_grace_remaining is not None:
+            self._schedule_indoor_grace_timer(earliest_grace_remaining)
+        else:
+            self._cancel_indoor_grace_timer()
 
         if not readings_by_id:
             self._problems.problem(
@@ -1424,26 +1692,42 @@ class TrueTempCoordinator(DataUpdateCoordinator[HeuristicResult]):
         wind_unit = weather_state.attributes.get(
             "wind_speed_unit", UnitOfSpeed.METERS_PER_SECOND
         )
-        outdoor_series = _forecast_offsets(
-            hourly,
-            now,
-            "temperature",
-            lambda v: TemperatureConverter.convert(
+        def convert_temp(v):
+            return TemperatureConverter.convert(
                 v, temp_unit, UnitOfTemperature.CELSIUS
-            ),
-            horizon_h,
-        )
-        wind_series = _forecast_offsets(
-            hourly,
-            now,
-            "wind_speed",
-            lambda v: SpeedConverter.convert(
+            )
+
+        def convert_wind(v):
+            return SpeedConverter.convert(
                 v, wind_unit, UnitOfSpeed.METERS_PER_SECOND
-            ),
-            horizon_h,
+            )
+        entity_id = getattr(weather_state, "entity_id", "") or ""
+        outdoor_series = _record_and_anchor_forecast_series(
+            self._forecast_knot_cache,
+            entity_id,
+            "temperature",
+            hourly,
+            _forecast_offsets(hourly, now, "temperature", convert_temp, horizon_h),
+            now,
+            convert_temp,
         )
-        cloud_series = _forecast_offsets(
-            hourly, now, "cloud_coverage", float, horizon_h
+        wind_series = _record_and_anchor_forecast_series(
+            self._forecast_knot_cache,
+            entity_id,
+            "wind_speed",
+            hourly,
+            _forecast_offsets(hourly, now, "wind_speed", convert_wind, horizon_h),
+            now,
+            convert_wind,
+        )
+        cloud_series = _record_and_anchor_forecast_series(
+            self._forecast_knot_cache,
+            entity_id,
+            "cloud_coverage",
+            hourly,
+            _forecast_offsets(hourly, now, "cloud_coverage", float, horizon_h),
+            now,
+            float,
         )
         solar_series: tuple[tuple[float, float], ...] | None = None
         if cloud_series:
@@ -1591,6 +1875,19 @@ class TrueTempCoordinator(DataUpdateCoordinator[HeuristicResult]):
             )
         return self.lag_result
 
+    @staticmethod
+    def _recoverable_sag_for(
+        learner: LearnerResult | None,
+        raw_outdoor_temp_c: float,
+        recovery_window_h: float,
+    ) -> float:
+        """Recoverable sag for the current outdoor bin, ignoring stale-bin cache."""
+        if learner is None:
+            return 0.0
+        if bin_index_for(raw_outdoor_temp_c, learner.bin_index) != learner.bin_index:
+            return 0.0
+        return recoverable_sag_c(learner.close_rate_c_per_h, recovery_window_h)
+
     def _due_for_learner_step(self) -> bool:
         """Whether enough real time has elapsed to advance learning.
 
@@ -1721,7 +2018,7 @@ class TrueTempCoordinator(DataUpdateCoordinator[HeuristicResult]):
                     ),
                     manual_target_recovery=bool(
                         self._manual_recovery_since_learning
-                        or (previous and previous.manual_target_adjustment_c)
+                        or (last is not None and previous and previous.manual_target_adjustment_c)
                     ),
                     price_recovery=bool(
                         self._price_recovery_since_learning
@@ -1737,9 +2034,12 @@ class TrueTempCoordinator(DataUpdateCoordinator[HeuristicResult]):
                     indoor_climate_output=(
                         self.output_mode == OUTPUT_MODE_INDOOR_CLIMATE
                     ),
+                    max_authority_c=self.max_authority_c,
                 ),
             )
             self.learner_step_active = self.is_active
+            self._learner_result_target_c = self._effective_target_c
+            self._learner_proportional_pending = False
             _LOGGER.debug(
                 "Learner: %s | Lag: %s",
                 self.learner_result.reason,
@@ -1780,6 +2080,13 @@ class TrueTempCoordinator(DataUpdateCoordinator[HeuristicResult]):
                 self.learner_step_active
                 and learner is not None
                 and not learner.frozen
+                and not learner.saturated
+                and abs(learner.offset_c) < learner.authority_c - 1e-6
+                and (
+                    -min(learner.authority_c, learner.ceiling_c) + 1e-6
+                    < learner.hold_offset_c
+                    < learner.authority_c - 1e-6
+                )
                 and learner.error_c is not None
                 and outdoor_c is not None
                 and bands_learned_at(self.learner_state.bins, outdoor_c)
@@ -1957,7 +2264,7 @@ class TrueTempCoordinator(DataUpdateCoordinator[HeuristicResult]):
         the best-effort saves, a reset that quietly failed to persist would
         bring the old table back on the next restart.
         """
-        fresh_learner = learner_initial_state()
+        fresh_learner = learner_initial_state(self.max_authority_c)
         fresh_lag = lag_initial_state(UPDATE_INTERVAL_MINUTES)
         fresh_pattern = daily_pattern_initial_state()
         await self._store.async_save(
@@ -1970,6 +2277,13 @@ class TrueTempCoordinator(DataUpdateCoordinator[HeuristicResult]):
         self.lag_result = None
         self.daily_pattern_result = None
         self._learner_last_step_s = None
+        self._learner_result_target_c = None
+        self._learner_proportional_pending = False
+        self._target_recovery = TargetRecovery(
+            self.indoor_target_c, was_enabled=self._target_recovery.was_enabled
+        )
+        self._manual_target_adjustment_c = 0.0
+        self._manual_recovery_since_learning = False
         await self.async_request_refresh()
 
     async def async_reset_response_time(self) -> None:
@@ -2000,15 +2314,66 @@ class TrueTempCoordinator(DataUpdateCoordinator[HeuristicResult]):
             raise ServiceValidationError(
                 translation_domain=DOMAIN, translation_key="service_no_current_band"
             )
-        fresh_learner = learner_reset_bin(self.learner_state, index)
+        fresh_learner = learner_reset_bin(
+            self.learner_state, index, self.max_authority_c
+        )
         await self._store.async_save(self._state_payload(learner_state=fresh_learner))
         self.learner_state = fresh_learner
         self.learner_result = None
+        self._learner_result_target_c = None
+        self._learner_proportional_pending = False
         # Step on the refresh below rather than waiting out the learner clock:
         # with no result the shared part would drop out of the output until then.
         self._learner_last_step_s = None
         await self.async_request_refresh()
         return index
+
+    async def async_set_advanced_options(
+        self,
+        *,
+        max_authority_c: float | None = None,
+        reset_to_defaults: bool = False,
+    ) -> None:
+        """Apply expert overrides from the `set_advanced_options` action.
+
+        Updates persisted bin ceilings first so a failed store write leaves
+        both options and learned state untouched, then writes `entry.options`
+        with `DATA_LIVE_OPTIONS_SKIP_RELOAD` to avoid a full reload flicker.
+        """
+        old_max = self.max_authority_c
+        new_options = dict(self.entry.options)
+
+        if reset_to_defaults:
+            new_options.pop(CONF_MAX_AUTHORITY_C, None)
+            new_max = DEFAULT_MAX_AUTHORITY_C
+        else:
+            if max_authority_c is not None:
+                new_max = max(
+                    MIN_CONFIGURABLE_AUTHORITY_C,
+                    min(MAX_CONFIGURABLE_AUTHORITY_C, float(max_authority_c)),
+                )
+                if new_max == DEFAULT_MAX_AUTHORITY_C:
+                    new_options.pop(CONF_MAX_AUTHORITY_C, None)
+                else:
+                    new_options[CONF_MAX_AUTHORITY_C] = new_max
+            else:
+                new_max = old_max
+
+        updated_learner = learner_widen_unlearned_ceilings(
+            self.learner_state, old_max, new_max
+        )
+        if updated_learner != self.learner_state:
+            await self._store.async_save(self._state_payload(learner_state=updated_learner))
+            self.learner_state = updated_learner
+
+        changed = self.hass.config_entries.async_update_entry(
+            self.entry, options=new_options
+        )
+        if changed:
+            self.hass.data.setdefault(DATA_LIVE_OPTIONS_SKIP_RELOAD, set()).add(
+                self.entry.entry_id
+            )
+        await self.async_request_refresh()
 
     # --- The cycle -----------------------------------------------------------
 
@@ -2278,6 +2643,34 @@ class TrueTempCoordinator(DataUpdateCoordinator[HeuristicResult]):
 
         self._effective_target_c = self.vacation_result.target_c
 
+        result_target_c = (
+            self._learner_result_target_c
+            if self._learner_result_target_c is not None
+            else self.learner_state.prev_target_c
+        )
+        target_changed = (
+            result_target_c is not None
+            and abs(self._effective_target_c - result_target_c) >= 1e-6
+        )
+        if self.learner_result is not None and (
+            target_changed
+            or (
+                self._learner_proportional_pending
+                and indoor_ok
+                and indoor_temp_c is not None
+            )
+        ):
+            self.learner_result = learner_refresh_proportional(
+                self.learner_result,
+                target_c=self._effective_target_c,
+                indoor_temp_c=indoor_temp_c,
+                indoor_data_available=indoor_ok,
+            )
+            self._learner_result_target_c = self._effective_target_c
+            self._learner_proportional_pending = not (
+                indoor_ok and indoor_temp_c is not None
+            )
+
         self._target_recovery, manual_adjustment_c = resolve_target_recovery(
             self._target_recovery,
             now_s=time.monotonic(),
@@ -2304,12 +2697,11 @@ class TrueTempCoordinator(DataUpdateCoordinator[HeuristicResult]):
         learner = self.learner_result
         offset_c = learner.offset_c if learner else 0.0
         # How much sag the current bin has been observed to buy back within one
-        # integrator time constant — the window the loop targets anyway.
+        # integrator time constant — the window the loop targets anyway. Ignore
+        # a cached learner rate from a different outdoor bin between steps.
         recovery_window_h = lag.rise_hours * TAU_I_LAG_MULTIPLE
-        recoverable = (
-            recoverable_sag_c(learner.close_rate_c_per_h, recovery_window_h)
-            if learner
-            else 0.0
+        recoverable = self._recoverable_sag_for(
+            learner, raw_outdoor_temp_c, recovery_window_h
         )
 
         sun_hold_c = self._next_sun_hold_c(
@@ -2356,14 +2748,21 @@ class TrueTempCoordinator(DataUpdateCoordinator[HeuristicResult]):
         self._advance_excess_heat(preview, indoor_contributing)
 
         # Learning advances on its own clock; republishing happens every time.
-        self._learner_stepped = self._due_for_learner_step() and self._advance_learning(
-            indoor_temp_c,
-            indoor_ok,
-            indoor_contributing,
-            raw_outdoor_temp_c,
-            sun_elevation_deg,
-            sun_azimuth_deg,
-            cloud_coverage_pct,
+        # Defer stepping while any indoor sensor is transiently held in grace so
+        # held readings never enter learning or lag; either recovery or grace
+        # expiry triggers a fresh refresh within the grace window.
+        self._learner_stepped = (
+            not self._indoor_held_sensors
+            and self._due_for_learner_step()
+            and self._advance_learning(
+                indoor_temp_c,
+                indoor_ok,
+                indoor_contributing,
+                raw_outdoor_temp_c,
+                sun_elevation_deg,
+                sun_azimuth_deg,
+                cloud_coverage_pct,
+            )
         )
 
         self._sync_curve_limit_notification(
@@ -2377,9 +2776,9 @@ class TrueTempCoordinator(DataUpdateCoordinator[HeuristicResult]):
             inputs, learned_offset_c=offset_c,
             daily_pattern_c=self._daily_pattern_c(),
             fall_minutes=lag.fall_minutes, rise_minutes=lag.rise_minutes,
-            recoverable_sag_c=(recoverable_sag_c(
-                learner.close_rate_c_per_h, lag.rise_hours * TAU_I_LAG_MULTIPLE,
-            ) if learner else 0.0),
+            recoverable_sag_c=self._recoverable_sag_for(
+                learner, raw_outdoor_temp_c, lag.rise_hours * TAU_I_LAG_MULTIPLE,
+            ),
             excess_heat_source=self.excess_heat_state.source,
         )
         result = compute(final_inputs, self._params())
@@ -2563,10 +2962,14 @@ class TrueTempCoordinator(DataUpdateCoordinator[HeuristicResult]):
                 price_significance_floor_c=self.price_significance_floor_c,
                 sun_at=sun_at,
                 learned_offset_at=lambda outdoor_c: forecast_hold_offset(
-                    learner_state, outdoor_c
+                    learner_state, outdoor_c, self.max_authority_c
                 ),
                 target_at=target_at,
                 daily_pattern_at=daily_pattern_at,
+                recoverable_sag_at=lambda outdoor_c: recoverable_sag_c(
+                    learner_state.bins[bin_index_for(outdoor_c)].close_rate_c_per_h,
+                    rise_hours * TAU_I_LAG_MULTIPLE,
+                ),
             )
         )
         return forecast.offsets_c, forecast.price_until_h, complete
@@ -2619,6 +3022,17 @@ class TrueTempCoordinator(DataUpdateCoordinator[HeuristicResult]):
                 reason=("Heating stop requested by external pause" if stop_requested else
                         "Heating reduced by external pause; a full stop is not guaranteed"),
             )
+        elif (
+            result.excess_heat_source
+            and self.output_mode != OUTPUT_MODE_OUTDOOR_SPOOF
+        ):
+            result = replace(
+                result,
+                reason=(
+                    f"Excess heat pause ({result.excess_heat_source}); requesting "
+                    "minimum heating (a full stop is not guaranteed)"
+                ),
+            )
         elif self._pause_adjustment_c:
             explanation = result.reason.replace("manual target recovery", "post-pause recovery")
             result = replace(result, reason="Recovering after heating pause; " + explanation)
@@ -2627,6 +3041,8 @@ class TrueTempCoordinator(DataUpdateCoordinator[HeuristicResult]):
 
     def _pause_indoor_ready(self, contributing: frozenset[str]) -> bool:
         if not contributing or len(contributing) != self.indoor_sensor_total_configured:
+            return False
+        if self._indoor_held_sensors & contributing:
             return False
         if not all(math.isfinite(value) for value in self.indoor_sensor_readings.values()):
             return False
@@ -2741,7 +3157,10 @@ class TrueTempCoordinator(DataUpdateCoordinator[HeuristicResult]):
         max_age = float(_entry_value(
             self.entry, CONF_INDOOR_SENSOR_MAX_AGE_HOURS, DEFAULT_INDOOR_SENSOR_MAX_AGE_HOURS
         ) or DEFAULT_INDOOR_SENSOR_MAX_AGE_HOURS)
-        ready = len(contributing) == self.indoor_sensor_total_configured
+        ready = (
+            len(contributing) == self.indoor_sensor_total_configured
+            and not (self._indoor_held_sensors & contributing)
+        )
         for entity_id in contributing:
             sensor = self.hass.states.get(entity_id)
             last_seen = (
@@ -2749,7 +3168,6 @@ class TrueTempCoordinator(DataUpdateCoordinator[HeuristicResult]):
             ) if sensor is not None else None
             if last_seen is None or dt_util.utcnow() - last_seen > timedelta(hours=max_age):
                 ready = False
-        supported = self.output_mode == OUTPUT_MODE_OUTDOOR_SPOOF
         solar_gain = SOLAR_GAIN_C * preview.solar_effect if preview.cloud_data_available else 0.0
         ahead = [v * SOLAR_GAIN_C for t, v in self._last_solar_forecast or () if 0 < t <= 1]
         # A falling live solar signal is also useful without an hourly forecast.
@@ -2758,7 +3176,7 @@ class TrueTempCoordinator(DataUpdateCoordinator[HeuristicResult]):
         if not hasattr(self, "_excess_solar_reference") or now - reference_s >= 15 * 60:
             self._excess_solar_reference = (now, solar_gain)
         excluded = bool(
-            not self.is_active or not supported
+            not self.is_active
             or self.heating_pause.learning_frozen(now)
             or preview.heating_hard_limit_engaged
             or preview.precharge_active or preview.price_catchup_c < 0
@@ -3009,7 +3427,7 @@ class TrueTempCoordinator(DataUpdateCoordinator[HeuristicResult]):
             ha_unit if is_climate else None,
         )
         lo, hi = self._entity_bounds(*bounds_args)
-        if self.is_active and result.heating_paused:
+        if self.is_active and (result.heating_paused or result.excess_heat_source):
             value = hi if self.heat_curve_offset_invert else lo
         value = round(max(lo, min(hi, value)))
         # Rounding can step past a fractional bound (max 1.5 -> 2), which the
@@ -3111,7 +3529,7 @@ class TrueTempCoordinator(DataUpdateCoordinator[HeuristicResult]):
         move = 0.0
         if not self.is_active:
             value, _ = indoor_setpoint(target, 0.0, step)
-        elif result.heating_paused:
+        elif result.heating_paused or result.excess_heat_source:
             # Clamped to the entity's own min_temp below.
             value = float("-inf")
         elif result.heating_hard_limit_engaged:

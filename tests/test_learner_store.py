@@ -115,6 +115,50 @@ class TestRoundTrip:
         restored, _, _ = store.deserialize(payload)
         assert restored.bins == state.bins
 
+    @pytest.mark.parametrize("legacy_marker", [None, 1, True])
+    def test_legacy_recovery_estimator_clears_only_close_rate_and_useful_offset(
+        self, legacy_marker
+    ):
+        """Payloads written before RECOVERY_ESTIMATOR_VERSION clear legacy
+        `close_rate_c_per_h` and `useful_offset_c` once while keeping all
+        learned offsets, ceilings, sample counts and flags intact."""
+        state = populated_state()
+        payload = store.serialize(state, populated_lag())
+        if legacy_marker is None:
+            payload.pop("recovery_estimator_version")
+        else:
+            payload["recovery_estimator_version"] = legacy_marker
+        restored, _, _ = store.deserialize(payload)
+        assert restored is not None
+        for got, orig in zip(restored.bins, state.bins):
+            assert got.hold_offset_c == orig.hold_offset_c
+            assert got.ceiling_c == orig.ceiling_c
+            assert got.samples == orig.samples
+            assert got.seeded == orig.seeded
+            assert got.explicit_reset == orig.explicit_reset
+            assert got.close_rate_c_per_h == 0.0
+            assert got.useful_offset_c == 0.0
+        assert restored.total_samples == state.total_samples
+        assert restored.baseline_bins == state.baseline_bins
+
+    def test_legacy_payload_ignores_missing_or_corrupt_discarded_recovery_fields(self):
+        """Legacy payloads whose discarded recovery fields are missing or
+        non-finite still restore valid offsets and ceilings."""
+        state = populated_state()
+        payload = store.serialize(state, populated_lag())
+        payload.pop("recovery_estimator_version")
+        payload["bins"][0].pop("close_rate_c_per_h")
+        payload["bins"][0].pop("useful_offset_c")
+        payload["bins"][1]["close_rate_c_per_h"] = float("nan")
+        payload["bins"][1]["useful_offset_c"] = "corrupt"
+        restored, _, _ = store.deserialize(payload)
+        assert restored is not None
+        for got, orig in zip(restored.bins, state.bins):
+            assert got.hold_offset_c == orig.hold_offset_c
+            assert got.ceiling_c == orig.ceiling_c
+            assert got.close_rate_c_per_h == 0.0
+            assert got.useful_offset_c == 0.0
+
     def test_every_learned_field_survives(self):
         state, lag_state = populated_state(), populated_lag()
         price_history = populated_price_spread_history()

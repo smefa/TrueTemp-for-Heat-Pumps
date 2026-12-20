@@ -321,6 +321,40 @@ def test_arrival_hour_follows_summer_time_change():
     assert instance.daily_pattern_result.target_hour == pytest.approx(4.5)
 
 
+@pytest.mark.parametrize(
+    ("hold_offset_c", "offset_c", "authority_c", "ceiling_c", "saturated", "should_learn"),
+    [
+        (1.8, 2.0, 5.0, 5.0, False, True),
+        (5.0, 5.0, 5.0, 5.0, False, False),     # warm-side authority clamp
+        (-5.0, -5.0, 5.0, 5.0, False, False),   # cold-side authority clamp
+        (-3.0, -3.0, 5.0, 3.0, True, False),    # cold-side capacity saturation
+        (-3.0, -3.06, 5.0, 3.0, False, False),  # pinned at band ceiling without saturated flag
+    ],
+)
+def test_daily_pattern_freezes_when_learner_clamped_or_saturated(
+    hold_offset_c, offset_c, authority_c, ceiling_c, saturated, should_learn
+):
+    from types import SimpleNamespace
+
+    instance = _coordinator_methods(dt.datetime(2026, 12, 18, 12, 0, tzinfo=dt.timezone.utc))
+    learned_bins = tuple(
+        learner.OutdoorBin(hold_offset_c=0.0, samples=learner.BAND_LEARNED_SAMPLES)
+        for _ in range(learner.N_BINS)
+    )
+    instance.learner_state = learner.LearnerState(bins=learned_bins)
+    instance.learner_result = SimpleNamespace(
+        frozen=False,
+        saturated=saturated,
+        hold_offset_c=hold_offset_c,
+        offset_c=offset_c,
+        authority_c=authority_c,
+        ceiling_c=ceiling_c,
+        error_c=-0.8 if offset_c >= 0 else 0.8,
+    )
+    instance._advance_daily_pattern(2.0)
+    assert (sum(instance.daily_pattern_state.counts) > 0) is should_learn
+
+
 def test_coordinator_closes_day_even_when_the_band_is_not_learned():
     instance = _coordinator_methods(dt.datetime(2026, 11, 3, 6, 0, tzinfo=dt.timezone.utc))
     instance.daily_pattern_state = _feed(1, evening)

@@ -41,7 +41,15 @@ from homeassistant.helpers import config_validation as cv
 
 import homeassistant.util.dt as dt_util
 
-from .const import CONF_VACATION_PLANS, DATA_LIVE_OPTIONS_SKIP_RELOAD, DOMAIN
+from .const import (
+    CONF_VACATION_PLANS,
+    DATA_LIVE_OPTIONS_SKIP_RELOAD,
+    DEFAULT_MAX_AUTHORITY_C,
+    DOMAIN,
+    MAX_CONFIGURABLE_AUTHORITY_C,
+    MIN_CONFIGURABLE_AUTHORITY_C,
+    OUTPUT_MODE_OUTDOOR_SPOOF,
+)
 from .heating_pause import DEFAULT_DURATION_S
 from .vacation import (
     RECURRENCE_ONCE,
@@ -61,6 +69,7 @@ SERVICE_RESET_LEARNING = "reset_learning"
 SERVICE_RESET_RESPONSE_TIME = "reset_response_time"
 SERVICE_PAUSE_HEATING = "pause_heating"
 SERVICE_RESUME_HEATING = "resume_heating"
+SERVICE_SET_ADVANCED_OPTIONS = "set_advanced_options"
 
 _SERVICES_REGISTERED = f"{DOMAIN}_services_registered"
 
@@ -79,6 +88,20 @@ _RESET_LEARNING_SCHEMA = vol.Schema(
 )
 
 _RESET_RESPONSE_TIME_SCHEMA = vol.Schema({vol.Required("config_entry_id"): cv.string})
+
+_SET_ADVANCED_OPTIONS_SCHEMA = vol.Schema(
+    {
+        vol.Required("config_entry_id"): cv.string,
+        vol.Optional("max_authority_c"): vol.All(
+            vol.Coerce(float),
+            vol.Range(
+                min=MIN_CONFIGURABLE_AUTHORITY_C,
+                max=MAX_CONFIGURABLE_AUTHORITY_C,
+            ),
+        ),
+        vol.Optional("reset_to_defaults", default=False): cv.boolean,
+    }
+)
 
 _WEEKDAY = vol.All(vol.Coerce(int), vol.Range(min=0, max=6))
 _MONTH = vol.All(vol.Coerce(int), vol.Range(min=1, max=12))
@@ -299,6 +322,34 @@ async def _async_handle_resume_heating(call: ServiceCall) -> None:
     await entry.runtime_data.async_resume_heating()
 
 
+async def _async_handle_set_advanced_options(call: ServiceCall) -> None:
+    entry = _resolve_entry(call.hass, call.data["config_entry_id"])
+    if entry.state is not ConfigEntryState.LOADED:
+        raise ServiceValidationError(
+            translation_domain=DOMAIN, translation_key="service_entry_not_loaded",
+        )
+    reset_to_defaults = bool(call.data.get("reset_to_defaults", False))
+    max_authority_c = call.data.get("max_authority_c")
+    if not reset_to_defaults and max_authority_c is None:
+        raise ServiceValidationError(
+            translation_domain=DOMAIN, translation_key="service_advanced_options_empty",
+        )
+    if (
+        not reset_to_defaults
+        and max_authority_c is not None
+        and max_authority_c > DEFAULT_MAX_AUTHORITY_C
+        and entry.runtime_data.output_mode != OUTPUT_MODE_OUTDOOR_SPOOF
+    ):
+        raise ServiceValidationError(
+            translation_domain=DOMAIN,
+            translation_key="service_max_authority_spoof_only",
+        )
+    await entry.runtime_data.async_set_advanced_options(
+        max_authority_c=max_authority_c,
+        reset_to_defaults=reset_to_defaults,
+    )
+
+
 def async_register_services(hass: HomeAssistant) -> None:
     if hass.data.get(_SERVICES_REGISTERED):
         return
@@ -342,4 +393,10 @@ def async_register_services(hass: HomeAssistant) -> None:
         SERVICE_VACATION_PLAN_REORDER,
         _async_handle_vacation_plan_reorder,
         schema=_VACATION_PLAN_REORDER_SCHEMA,
+    )
+    hass.services.async_register(
+        DOMAIN,
+        SERVICE_SET_ADVANCED_OPTIONS,
+        _async_handle_set_advanced_options,
+        schema=_SET_ADVANCED_OPTIONS_SCHEMA,
     )

@@ -104,6 +104,7 @@ def coordinator():
         OUTPUT_MODE_OUTDOOR_SPOOF=const.OUTPUT_MODE_OUTDOOR_SPOOF,
         OUTPUT_MODE_INDOOR_CLIMATE=const.OUTPUT_MODE_INDOOR_CLIMATE,
         HeuristicInputs=heuristic.HeuristicInputs, compute=compute,
+        bin_index_for=learner.bin_index_for,
         recoverable_sag_c=learner.recoverable_sag_c,
         TAU_I_LAG_MULTIPLE=learner.TAU_I_LAG_MULTIPLE,
         SOLAR_GAIN_C=heuristic.SOLAR_GAIN_C, solar_effect_of=heuristic.solar_effect_of,
@@ -119,6 +120,7 @@ def coordinator():
         lag_estimate=lag.estimate,
         lag_harvest=lag.harvest,
         learner_step=step,
+        learner_refresh_proportional=learner.refresh_proportional,
         LearnerInputs=learner.LearnerInputs,
         _LOGGER=logging.getLogger(__name__),
     )
@@ -127,7 +129,7 @@ def coordinator():
                              level=0), advance, excess_method, refresh] + [
             node for node in control.body if getattr(node, "name", None) in (
                 "_advance_heating_pause", "_pause_indoor_ready", "_pause_outdoor_ready",
-                "_cancel_pause_timer", "_advance_price_recovery",
+                "_cancel_pause_timer", "_advance_price_recovery", "_recoverable_sag_for",
             )
         ],
         type_ignores=[],
@@ -140,7 +142,9 @@ def coordinator():
         _pause_timer_unsub=None, comfort_min_c=18.0,
         entry={const.CONF_OUTDOOR_TEMP_SENSOR: "sensor.outdoor"},
         output_mode=const.OUTPUT_MODE_OUTDOOR_SPOOF,
+        max_authority_c=learner.MAX_AUTHORITY_C,
         indoor_sensor_readings={}, indoor_sensor_total_configured=0,
+        _indoor_held_sensors=frozenset(),
         hass=SimpleNamespace(states=SimpleNamespace(get=lambda _: None)),
         _last_solar_forecast=None,
         _next_sun_hold_c=lambda *args: 0.0,
@@ -156,6 +160,8 @@ def coordinator():
         _price_recovery_since_learning=False,
         price_enabled=True,
         _learner_last_step_s=100.0,
+        _learner_result_target_c=None,
+        _learner_proportional_pending=False,
         _last_indoor_sensor_set=None,
         is_active=True,
         data=None,
@@ -174,6 +180,7 @@ def coordinator():
     for method in ("_advance_heating_pause", "_pause_indoor_ready", "_pause_outdoor_ready",
                    "_cancel_pause_timer", "_advance_price_recovery"):
         setattr(instance, method, MethodType(namespace[method], instance))
+    instance._recoverable_sag_for = namespace["_recoverable_sag_for"]
     instance._advance_learning = MethodType(namespace["_advance_learning"], instance)
     instance._due_for_learner_step = (
         lambda: clock[0] - instance._learner_last_step_s >= 900.0
@@ -300,14 +307,17 @@ def test_sensor_freshness_releases_pause_even_if_general_age_check_is_off(coordi
 
 @pytest.mark.parametrize("mode", [const.OUTPUT_MODE_HEAT_CURVE_OFFSET,
                                   const.OUTPUT_MODE_INDOOR_CLIMATE])
-def test_unsupported_output_modes_cannot_pause(coordinator, mode):
+def test_all_output_modes_support_excess_heat_pause(coordinator, mode):
     instance, clock, _ = coordinator
     prepare_room(instance)
     instance.output_mode = mode
-    for _ in range(5):
+    for _ in range(4):
         instance.indoor_sensor_readings = {"room": 24.0}
         instance.refresh(indoor_temp_c=24.0, indoor_contributing=frozenset({"room"}))
         clock[0] += 900
+    assert instance.excess_heat_state.source == "fireplace"
+    instance.indoor_sensor_readings = {"room": 21.4}
+    instance.refresh(indoor_temp_c=21.4, indoor_contributing=frozenset({"room"}))
     assert not instance.excess_heat_state.source
 
 
@@ -557,3 +567,116 @@ def test_pause_recovery_converts_indoor_assistance_to_spoof_units(coordinator):
     instance._advance_heating_pause.__func__.__globals__["SPOOF_PER_INDOOR_C"] = 2.0
     instance.refresh(indoor_temp_c=20.5, indoor_contributing=frozenset({"room"}))
     assert instance._pause_adjustment_c == -2.0
+
+
+def test_held_indoor_sensor_defers_learning_and_blocks_excess_heat(coordinator):
+    instance, clock, _ = coordinator
+    prepare_room(instance)
+    instance.excess_heat_enabled = True
+    instance.indoor_sensor_readings = {"room": 22.5}
+    # Take an initial fresh step so lag buffer has 1 sample.
+    instance.refresh(indoor_temp_c=22.5, indoor_contributing=frozenset({"room"}))
+    assert instance._learner_stepped is True
+    assert len(instance.lag_state.indoors_c) == 1
+
+    # Now mark the sensor as transiently held in grace (with a warm reading):
+    # even after 15+ min, learning/lag must be deferred (not stepped, not wiped)
+    # and excess-heat suppression must NOT engage on held data.
+    instance._indoor_held_sensors = frozenset({"room"})
+    for _ in range(3):
+        clock[0] += 900
+        instance.refresh(indoor_temp_c=22.5, indoor_contributing=frozenset({"room"}))
+        assert instance._learner_stepped is False
+        assert len(instance.lag_state.indoors_c) == 1
+        assert instance.excess_heat_state.source is None
+
+    # Once fresh data returns, learning steps cleanly without wiping the buffer.
+    instance._indoor_held_sensors = frozenset()
+    clock[0] += 20
+    instance.refresh(indoor_temp_c=22.5, indoor_contributing=frozenset({"room"}))
+    assert instance._learner_stepped is True
+    assert len(instance.lag_state.indoors_c) == 2
+
+
+def test_target_change_between_steps_refreshes_proportional_without_clearing_holdoff(
+    coordinator,
+):
+    instance, clock, seen = coordinator
+    # Step 1: learner runs at target 24.0 while indoor is 20.4 -> negative P (more heat).
+    instance.indoor_target_c = 24.0
+    instance.vacation_result = SimpleNamespace(phase="inactive", target_c=24.0)
+    instance._target_recovery = recovery.TargetRecovery(24.0, was_enabled=True)
+    assert instance.refresh(indoor_temp_c=20.4) is True
+    assert instance.learner_result is not None
+    assert instance.learner_result.proportional_c < 0.0
+    assert instance.learner_result.offset_c < 0.0
+    assert instance.learner_state.prev_target_c == 24.0
+
+    # 90 seconds later (between learner steps), user reverts target to 19.5:
+    # proportional_c must immediately flip positive (less heat) instead of
+    # fighting the reversal for 15 minutes, while learner_state.prev_target_c
+    # stays at 24.0 so the next scheduled step still triggers hold-off.
+    clock[0] += 90
+    instance.indoor_target_c = 19.5
+    instance.vacation_result = SimpleNamespace(phase="inactive", target_c=19.5)
+    assert instance.refresh(indoor_temp_c=20.4) is False
+    assert instance.learner_result.proportional_c > 0.0
+    assert instance.learner_result.offset_c > 0.0
+    assert instance.learner_state.prev_target_c == 24.0
+
+    # Changing target back to 24.0 before the next learner step also refreshes cleanly.
+    clock[0] += 30
+    instance.indoor_target_c = 24.0
+    instance.vacation_result = SimpleNamespace(phase="inactive", target_c=24.0)
+    assert instance.refresh(indoor_temp_c=20.4) is False
+    assert instance.learner_result.proportional_c < 0.0
+    assert instance.learner_result.offset_c < 0.0
+
+    # Back to 19.5 and advance past the learner step interval: learner steps
+    # and triggers target-change hold-off from prev_target_c (24.0 -> 19.5).
+    clock[0] += 900
+    instance.indoor_target_c = 19.5
+    instance.vacation_result = SimpleNamespace(phase="inactive", target_c=19.5)
+    assert instance.refresh(indoor_temp_c=20.4) is True
+    assert instance.learner_state.prev_target_c == 19.5
+    assert instance.learner_result.frozen is True
+    assert "target" in (instance.learner_result.freeze_reason or "").lower()
+
+
+def test_target_change_during_sensor_loss_retries_proportional_on_recovery(
+    coordinator,
+):
+    instance, clock, _ = coordinator
+    instance.indoor_target_c = 24.0
+    instance.vacation_result = SimpleNamespace(phase="inactive", target_c=24.0)
+    instance._target_recovery = recovery.TargetRecovery(24.0, was_enabled=True)
+    assert instance.refresh(indoor_temp_c=20.4) is True
+    assert instance.learner_result.proportional_c < 0.0
+
+    # Target changes while indoor sensor is unavailable: proportional clears to 0
+    # and stays pending until a usable reading returns.
+    clock[0] += 60
+    instance.indoor_target_c = 19.5
+    instance.vacation_result = SimpleNamespace(phase="inactive", target_c=19.5)
+    assert instance.refresh(indoor_temp_c=None, indoor_ok=False) is False
+    assert instance.learner_result.proportional_c == 0.0
+    assert instance._learner_proportional_pending is True
+
+    # Indoor sensor recovers before the next learner step: proportional is
+    # recomputed for 19.5 without waiting for the 15-minute learner clock.
+    clock[0] += 60
+    assert instance.refresh(indoor_temp_c=20.4, indoor_ok=True) is False
+    assert instance.learner_result.proportional_c > 0.0
+    assert instance._learner_proportional_pending is False
+
+
+def test_recoverable_sag_ignores_stale_outdoor_bin_cache(coordinator):
+    instance, _, _ = coordinator
+    cold_bin = learner.bin_index_for(-16.0)
+    cached = SimpleNamespace(bin_index=cold_bin, close_rate_c_per_h=0.5)
+
+    assert instance._recoverable_sag_for(None, -16.0, 3.0) == 0.0
+    assert instance._recoverable_sag_for(cached, -16.0, 3.0) == pytest.approx(1.5)
+    # Outdoor has moved into a different bin between learner steps: ignore
+    # the cached bin's rate rather than applying it to the new bin.
+    assert instance._recoverable_sag_for(cached, -2.0, 3.0) == 0.0

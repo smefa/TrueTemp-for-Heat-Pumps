@@ -184,6 +184,12 @@ CONFIG_ENTRY_VERSION = 2
 # ever written survives every later edit, so the set of possible strays is the
 # union of every version's schema and not worth enumerating. Adding a new
 # setting means adding it here too, or it will be pruned on the next bump.
+# Expert override (set via the `truetemp.set_advanced_options` action, not the
+# options flow): widens the learner's maximum offset authority in
+# `outdoor_temp_spoof` mode for installs migrating from controllers like Ngenic
+# without re-tuning the heat pump's own curve.
+CONF_MAX_AUTHORITY_C = "max_authority_c"
+
 KNOWN_CONFIG_KEYS = frozenset(
     {
         "name",  # homeassistant.const.CONF_NAME, inlined to keep this module HA-free
@@ -219,6 +225,7 @@ KNOWN_CONFIG_KEYS = frozenset(
         CONF_HOT_WATER_STATES,
         CONF_DEFROST_STATES,
         CONF_VACATION_PLANS,
+        CONF_MAX_AUTHORITY_C,
     }
 )
 
@@ -251,6 +258,9 @@ DEFAULT_OUTDOOR_SENSOR_MAX_AGE_HOURS = 6
 DEFAULT_INDOOR_SENSOR_MAX_AGE_HOURS = 6
 DEFAULT_OUTPUT_MODE = OUTPUT_MODE_OUTDOOR_SPOOF
 DEFAULT_HEAT_CURVE_OFFSET_INVERT = False
+DEFAULT_MAX_AUTHORITY_C = 5.0
+MIN_CONFIGURABLE_AUTHORITY_C = 5.0
+MAX_CONFIGURABLE_AUTHORITY_C = 12.0
 
 # Heat-curve notice: shown when the learned offset has sat at the end of its
 # full range, with the house still off target, for this long.

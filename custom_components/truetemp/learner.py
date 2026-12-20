@@ -442,6 +442,10 @@ class LearnerInputs:
     # closes the loop on the room itself and gets only planned setpoints (see
     # heuristic.indoor_setpoint), so there is nothing here to learn.
     indoor_climate_output: bool = False
+    # Configured maximum learned offset magnitude (°C). Defaults to
+    # `MAX_AUTHORITY_C` (5.0); expert installs on `outdoor_temp_spoof` may
+    # widen it via the `set_advanced_options` action.
+    max_authority_c: float = MAX_AUTHORITY_C
 
 
 @dataclass(frozen=True)
@@ -523,11 +527,18 @@ def bin_label(index: int) -> str:
     return f"{BIN_EDGES[index - 1]:.0f}..{BIN_EDGES[index]:.0f}°C"
 
 
-def initial_state() -> LearnerState:
-    return LearnerState()
+def initial_state(max_authority_c: float = MAX_AUTHORITY_C) -> LearnerState:
+    cap = max(MIN_AUTHORITY_C, float(max_authority_c))
+    if cap == MAX_AUTHORITY_C:
+        return LearnerState()
+    return LearnerState(bins=tuple(OutdoorBin(ceiling_c=cap) for _ in range(N_BINS)))
 
 
-def reset_bin(state: LearnerState, index: int) -> LearnerState:
+def reset_bin(
+    state: LearnerState,
+    index: int,
+    max_authority_c: float = MAX_AUTHORITY_C,
+) -> LearnerState:
     """Reset one band's combined offset to zero at its centre and clear its baseline.
 
     The baseline goes too: it seeds the band's offset the next time compensation
@@ -536,8 +547,10 @@ def reset_bin(state: LearnerState, index: int) -> LearnerState:
     The shared part and the other bands stay unchanged.
     """
     index = max(0, min(N_BINS - 1, index))
+    cap = max(MIN_AUTHORITY_C, float(max_authority_c))
     fresh_bin = OutdoorBin(
         hold_offset_c=0.0 - shared_weight(bin_centre(index)) * state.shared_offset_c,
+        ceiling_c=cap,
         explicit_reset=True,
     )
     bins = tuple(fresh_bin if i == index else b for i, b in enumerate(state.bins))
@@ -547,10 +560,40 @@ def reset_bin(state: LearnerState, index: int) -> LearnerState:
     return replace(state, bins=bins, baseline_bins=baseline_bins)
 
 
-def authority_for(total_samples: int) -> float:
-    """The offset clamp, widening with accumulated evidence."""
-    progress = _clamp(total_samples / float(AUTHORITY_RAMP_SAMPLES), 0.0, 1.0)
-    return MIN_AUTHORITY_C + (MAX_AUTHORITY_C - MIN_AUTHORITY_C) * progress
+def widen_unlearned_ceilings(
+    state: LearnerState, old_max_c: float, new_max_c: float
+) -> LearnerState:
+    """Adjust bin ceilings when the configured authority limit changes.
+
+    When widening, bins still sitting at the previous cap (never tightened by
+    observed capacity saturation) open up to `new_max_c`, while bins that
+    learned a genuinely lower capacity ceiling keep it. When narrowing, every
+    bin's ceiling is clamped down to `new_max_c`.
+    """
+    old_cap = max(MIN_AUTHORITY_C, float(old_max_c))
+    new_cap = max(MIN_AUTHORITY_C, float(new_max_c))
+    updated: list[OutdoorBin] = []
+    for b in state.bins:
+        if new_cap > old_cap and b.ceiling_c >= old_cap - 1e-6:
+            ceiling = new_cap
+        else:
+            ceiling = _clamp(b.ceiling_c, CEILING_MIN_C, new_cap)
+        updated.append(replace(b, ceiling_c=ceiling))
+    return replace(state, bins=tuple(updated))
+
+
+def authority_for(
+    total_samples: int,
+    max_authority_c: float = MAX_AUTHORITY_C,
+) -> float:
+    """The offset clamp, widening with accumulated evidence at a constant rate."""
+    cap = max(MIN_AUTHORITY_C, float(max_authority_c))
+    rate_per_sample = (MAX_AUTHORITY_C - MIN_AUTHORITY_C) / float(AUTHORITY_RAMP_SAMPLES)
+    return _clamp(
+        MIN_AUTHORITY_C + max(0, total_samples) * rate_per_sample,
+        MIN_AUTHORITY_C,
+        cap,
+    )
 
 
 def coverage_of(bins: tuple[OutdoorBin, ...]) -> float:
@@ -782,6 +825,7 @@ def seed_offsets_from_baseline(
     baseline_bins: tuple[BaselineBin, ...],
     target_c: float,
     shared_offset_c: float = 0.0,
+    max_authority_c: float = MAX_AUTHORITY_C,
 ) -> tuple[tuple[OutdoorBin, ...], int]:
     """Give un-learned bins a starting offset from what the raw curve did.
 
@@ -820,8 +864,9 @@ def seed_offsets_from_baseline(
         # The bin's own learned capacity ceiling still binds on the heating side:
         # a seed must not ask for more spoofing than this band was previously
         # observed to be able to use.
-        ceiling = _clamp(bin_.ceiling_c, CEILING_MIN_C, MAX_AUTHORITY_C)
-        seed = _clamp(seed, -ceiling, MAX_AUTHORITY_C)
+        cap = max(MIN_AUTHORITY_C, float(max_authority_c))
+        ceiling = _clamp(bin_.ceiling_c, CEILING_MIN_C, cap)
+        seed = _clamp(seed, -ceiling, cap)
         own = seed - shared_weight(bin_centre(i)) * shared_offset_c
         updated[i] = replace(bin_, hold_offset_c=own, seeded=True)
         seeded_count += 1
@@ -894,15 +939,20 @@ def hold_offset_at(
     return shared_weight(outdoor_c) * shared_offset_c + local_offset_at(bins, outdoor_c)
 
 
-def forecast_hold_offset(state: LearnerState, outdoor_c: float) -> float:
+def forecast_hold_offset(
+    state: LearnerState,
+    outdoor_c: float,
+    max_authority_c: float = MAX_AUTHORITY_C,
+) -> float:
     """The steady offset the learner would hold at `outdoor_c`, clamped the way
     `learner_step` clamps it: the authority ramp on both sides, the band's own
     capacity ceiling on the heating side. No proportional term, since a
     forecast assumes indoor sits on target. Used by `shift_forecast.py`.
     """
-    authority = authority_for(state.total_samples)
+    cap = max(MIN_AUTHORITY_C, float(max_authority_c))
+    authority = authority_for(state.total_samples, cap)
     ceiling = _clamp(
-        state.bins[bin_index_for(outdoor_c)].ceiling_c, CEILING_MIN_C, MAX_AUTHORITY_C
+        state.bins[bin_index_for(outdoor_c)].ceiling_c, CEILING_MIN_C, cap
     )
     return _clamp(
         hold_offset_at(state.bins, state.shared_offset_c, outdoor_c),
@@ -918,6 +968,7 @@ def _apply_learning(
     index: int,
     learn_c: float,
     local_only_c: float,
+    max_authority_c: float = MAX_AUTHORITY_C,
 ) -> tuple[tuple[OutdoorBin, ...], float]:
     """Move the composed offset at `outdoor_c` by `learn_c + local_only_c`.
 
@@ -934,10 +985,12 @@ def _apply_learning(
     so being entered does not itself move the output. Only the occupied band's
     sample count advances.
     """
+    cap = max(MIN_AUTHORITY_C, float(max_authority_c))
+    own_max = 2.0 * cap
     weight = shared_weight(outdoor_c)
     shared_step = SHARED_LEARN_SHARE * weight * learn_c
     local_step = learn_c - weight * shared_step + local_only_c
-    new_shared = _clamp(shared_offset_c + shared_step, -MAX_AUTHORITY_C, MAX_AUTHORITY_C)
+    new_shared = _clamp(shared_offset_c + shared_step, -cap, cap)
 
     base = list(bins)
     occupied = bins[index]
@@ -961,7 +1014,7 @@ def _apply_learning(
         updated[i] = replace(
             updated[i],
             hold_offset_c=_clamp(
-                updated[i].hold_offset_c + a * scale, -OWN_OFFSET_MAX_C, OWN_OFFSET_MAX_C
+                updated[i].hold_offset_c + a * scale, -own_max, own_max
             ),
         )
     return tuple(updated), new_shared
@@ -1001,6 +1054,7 @@ def step(state: LearnerState, inputs: LearnerInputs) -> tuple[LearnerState, Lear
     ):
         drift_c_per_h = (inputs.indoor_temp_c - state.prev_indoor_c) / inputs.dt_hours
 
+    cap = max(MIN_AUTHORITY_C, float(inputs.max_authority_c))
     # Switching compensation on is the one moment the baseline table pays off.
     # Done before `hold` is read below, so the first active cycle already acts on
     # the seeded value instead of starting from zero.
@@ -1008,7 +1062,7 @@ def step(state: LearnerState, inputs: LearnerInputs) -> tuple[LearnerState, Lear
     seeded_bins = 0
     if inputs.is_active and not state.prev_is_active:
         bins, seeded_bins = seed_offsets_from_baseline(
-            bins, baseline_bins, inputs.target_c, shared
+            bins, baseline_bins, inputs.target_c, shared, cap
         )
 
     # While off the integrator is frozen and the pump runs its own curve, so
@@ -1019,10 +1073,11 @@ def step(state: LearnerState, inputs: LearnerInputs) -> tuple[LearnerState, Lear
             baseline_bins, inputs, index, dwell_h, drift_c_per_h
         )
 
-    authority = authority_for(state.total_samples)
-    progress = _clamp(state.total_samples / float(AUTHORITY_RAMP_SAMPLES), 0.0, 1.0)
+    authority = authority_for(state.total_samples, cap)
+    span = cap - MIN_AUTHORITY_C
+    progress = _clamp((authority - MIN_AUTHORITY_C) / span, 0.0, 1.0) if span > 0.0 else 1.0
     current_bin = bins[index]
-    ceiling = _clamp(current_bin.ceiling_c, CEILING_MIN_C, MAX_AUTHORITY_C)
+    ceiling = _clamp(current_bin.ceiling_c, CEILING_MIN_C, cap)
     tau_i_h = _clamp(
         inputs.rise_hours * TAU_I_LAG_MULTIPLE, TAU_I_MIN_H, TAU_I_MAX_H
     )
@@ -1118,31 +1173,42 @@ def step(state: LearnerState, inputs: LearnerInputs) -> tuple[LearnerState, Lear
             else:
                 target_ceiling = abs(hold)
             ceiling = _clamp(
-                min(ceiling, target_ceiling), CEILING_MIN_C, MAX_AUTHORITY_C
+                min(ceiling, target_ceiling), CEILING_MIN_C, cap
             )
             bins = tuple(
                 replace(b, ceiling_c=ceiling) if i == index else b
                 for i, b in enumerate(bins)
             )
             lower = -min(authority, ceiling)
-        elif closing and abs(hold) >= HIGH_OFFSET_FRACTION * ceiling:
-            # The bin is delivering at high offset after all. Record the depth
-            # as proven-useful, let the ceiling recover, and track how fast the
-            # error actually closes here (which the price logic needs to answer
-            # "can I buy this sag back").
+        elif (
+            closing
+            and state.prev_is_active
+            and state.prev_bin_index == index
+            and error_c > 0.0
+            and -hold >= HIGH_OFFSET_FRACTION * ceiling
+        ):
+            # The bin is delivering heating at high offset after all. Record the
+            # depth as proven-useful, let the ceiling recover, and track how
+            # fast a cold deficit actually closes here (which the price logic
+            # uses in deep cold). Seed the first observation directly so a cold
+            # bin is not dragged down by blending against 0.0.
             recovered = _clamp(
-                ceiling + CEILING_RECOVER_C, CEILING_MIN_C, MAX_AUTHORITY_C
+                ceiling + CEILING_RECOVER_C, CEILING_MIN_C, cap
             )
             blended = (
-                (1.0 - CLOSE_RATE_ALPHA) * current_bin.close_rate_c_per_h
-                + CLOSE_RATE_ALPHA * rate_c_per_h
+                rate_c_per_h
+                if current_bin.close_rate_c_per_h <= 0.0
+                else (
+                    (1.0 - CLOSE_RATE_ALPHA) * current_bin.close_rate_c_per_h
+                    + CLOSE_RATE_ALPHA * rate_c_per_h
+                )
             )
             bins = tuple(
                 replace(
                     b,
                     ceiling_c=recovered,
                     close_rate_c_per_h=blended,
-                    useful_offset_c=max(b.useful_offset_c, abs(hold)),
+                    useful_offset_c=max(b.useful_offset_c, -hold),
                 )
                 if i == index
                 else b
@@ -1162,6 +1228,7 @@ def step(state: LearnerState, inputs: LearnerInputs) -> tuple[LearnerState, Lear
                 index,
                 learn_c=_clamp(hold + delta, lower, upper) - hold,
                 local_only_c=hold - hold_raw,
+                max_authority_c=cap,
             )
             total_samples = state.total_samples + 1
             hold = _clamp(hold_offset_at(bins, shared, inputs.outdoor_temp_c), lower, upper)
@@ -1256,6 +1323,46 @@ def step(state: LearnerState, inputs: LearnerInputs) -> tuple[LearnerState, Lear
         reason=reason,
     )
     return new_state, result
+
+
+def refresh_proportional(
+    result: LearnerResult,
+    *,
+    target_c: float,
+    indoor_temp_c: float | None,
+    indoor_data_available: bool,
+) -> LearnerResult:
+    """Recompute only the transient proportional term for a new target.
+
+    Called between scheduled learner steps when the effective target changes,
+    so a proportional kick computed for the previous target does not fight a
+    target reversal for up to a full step interval. Leaves `hold_offset_c` and
+    every learned state field untouched.
+    """
+    error_c: float | None = None
+    proportional_c = 0.0
+    if indoor_data_available and indoor_temp_c is not None:
+        error_c = target_c - indoor_temp_c
+        proportional_c = _clamp(
+            -KP * error_c * SPOOF_PER_INDOOR_C, -KP_MAX_C, KP_MAX_C
+        )
+    offset_c = _clamp(
+        result.hold_offset_c + proportional_c,
+        -result.authority_c,
+        result.authority_c,
+    )
+    baseline_deficit_c = (
+        target_c - result.baseline_indoor_c
+        if result.baseline_indoor_c is not None
+        else None
+    )
+    return replace(
+        result,
+        error_c=error_c,
+        proportional_c=proportional_c,
+        offset_c=offset_c,
+        baseline_deficit_c=baseline_deficit_c,
+    )
 
 
 def recoverable_sag_c(close_rate_c_per_h: float, window_h: float) -> float:

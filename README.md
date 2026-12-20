@@ -2,9 +2,9 @@
 
 🇸🇪 [Läs det här på svenska](README.sv.md)
 
-**Your heat pump is guessing what the temperature is outside. TrueTemp
-teaches it to guess right — so your home actually reaches the temperature you
-asked for.**
+**Your heat pump is often controlled by the outdoor temperature, which
+doesn't reflect the needs inside. TrueTemp teaches it to choose the right
+settings — so your home actually maintains the temperature you've asked for.**
 
 Support on [Discord](https://discord.gg/6VmjrXA4h)
 
@@ -196,10 +196,11 @@ pause heating when the house is already warm, then let it resume as the house
 cools. The setting is off by default. Sunshine can do the same when **Solar**
 is enabled.
 
-**Before testing:** this only works when TrueTemp controls the pump through
-its outdoor-temperature reading, not through a curve offset or a room target.
-Your pump must be set to stop space heating below **25 °C**. Hot water is
-not affected.
+**Before testing:** in outdoor-temperature mode, TrueTemp sends **25 °C** and
+your pump must be set to stop space heating below **25 °C**. In heat-curve
+offset and indoor-climate modes, TrueTemp instead requests the entity's
+minimum heating level (which reduces heat but cannot guarantee a full stop).
+Hot water is not affected.
 
 This is a beta feature and still needs real-house testing. See the
 [technical reference](docs/TECHNICAL.md#fireplace-and-solar-excess-heat)

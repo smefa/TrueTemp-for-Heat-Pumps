@@ -521,9 +521,7 @@ class StatusSensor(TrueTempEntity, SensorEntity):
                 attrs["heating_pause_release_reason"] = pause.release_reason
                 attrs["pause_recovery_adjustment_c"] = result.pause_recovery_adjustment_c
             attrs["excess_heat_enabled"] = self.coordinator.excess_heat_enabled
-            attrs["excess_heat_supported"] = (
-                self.coordinator.output_mode == OUTPUT_MODE_OUTDOOR_SPOOF
-            )
+            attrs["excess_heat_supported"] = True
             attrs["excess_heat_drift_c_per_h"] = self.coordinator.excess_heat_state.drift_c_per_h
             attrs["excess_heat_learning_frozen"] = (
                 self.coordinator.excess_heat_state.learning_frozen(time.monotonic())

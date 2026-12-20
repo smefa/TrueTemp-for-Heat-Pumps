@@ -138,7 +138,7 @@
           "enable_solar_input": "Backs off a little when the sun is warming the house. Only switch this on if your indoor sensor — or, with more than one configured, their combined reading — is somewhere the sun actually reaches. A sensor in a basement, a north-facing room or a hallway never sees the solar gain, so this would push the temperature down for a warming nothing you measure can confirm. Also pauses space heating during measured solar overheating (outdoor-spoof output only), using both fast and slow triggers.",
           "enable_wind_input": "Adds a little when wind is stripping heat out of the house. Leave this off unless you have an older, draughty house that you can feel getting colder in high wind. A reasonably sealed house barely responds to wind, and compensating for an effect that is not there just adds noise.",
           "enable_weather_lookahead": "Starts heating a little harder before a cold front or a rising wind actually arrives, instead of waiting for the house to cool first. Sun works the other way: it holds heat back before a burst of sunshine arrives, so the house doesn't overheat once the sun's own warmth lands. Each fades out as its change lands. Needs the weather forecast entity above.",
-          "enable_excess_heat": "Automatically pause space heating after measured excess warmth. Off by default. Outdoor-spoof output only; the pump must stop space heating below 25°C.",
+          "enable_excess_heat": "Automatically pause or reduce space heating after measured excess warmth. Off by default. Sends 25°C in outdoor-spoof mode (pump must stop space heating below 25°C), or requests minimum heating in curve-offset and indoor-climate modes (full stop not guaranteed).",
           "excess_heat_margin_c": "Degrees above the target for the 45-minute slow trigger. Fast trigger: +1°C for 15 minutes while rising at least 1°C/hour."
         }
       },
@@ -442,6 +442,12 @@
     },
     "vacation_service_overlap": {
       "message": "This plan's window overlaps another enabled plan. Adjust the dates or times, or disable one of them."
+    },
+    "service_advanced_options_empty": {
+      "message": "Specify at least one advanced option to change, or set reset_to_defaults to true."
+    },
+    "service_max_authority_spoof_only": {
+      "message": "A maximum offset above 5.0 °C is only supported in outdoor temperature spoof mode."
     }
   },
   "services": {
@@ -512,6 +518,15 @@
         "config_entry_id": { "name": "Zone", "description": "Which TrueTemp zone to update." },
         "id": { "name": "Plan ID", "description": "The plan to move." },
         "direction": { "name": "Direction", "description": "up or down." }
+      }
+    },
+    "set_advanced_options": {
+      "name": "Set advanced options",
+      "description": "Change expert overrides that are intentionally kept out of the regular UI. Active overrides are shown in diagnostics.",
+      "fields": {
+        "config_entry_id": { "name": "Zone", "description": "Which TrueTemp zone to update." },
+        "max_authority_c": { "name": "Maximum offset (°C)", "description": "Maximum learned offset authority (5.0–12.0 °C, default 5.0 °C). Outdoor temperature spoof mode only. Widening lets TrueTemp compensate further without adjusting the heat pump curve, at higher risk of immersion heat, heating cutoff or windup." },
+        "reset_to_defaults": { "name": "Reset to defaults", "description": "Clear all advanced overrides on this zone and return to TrueTemp's built-in defaults." }
       }
     }
   }
