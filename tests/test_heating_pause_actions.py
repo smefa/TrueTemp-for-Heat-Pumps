@@ -45,7 +45,8 @@ def control():
         "_params", "_pause_indoor_ready", "_pause_outdoor_ready",
         "_cancel_pause_timer", "_async_pause_due",
         "async_pause_heating", "async_resume_heating", "_apply_heating_pause",
-        "_async_push_output", "_async_push_heat_curve_offset", "_async_push_indoor_climate",
+        "_async_push_output", "heat_curve_offset_value",
+        "_async_push_heat_curve_offset", "_async_push_indoor_climate",
         "_clamp_to_entity_range", "_indoor_climate_step",
     }
     clock = [1000.0]

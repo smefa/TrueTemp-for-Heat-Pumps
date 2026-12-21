@@ -291,6 +291,13 @@ OHMONWIFI_REQUEST_TIMEOUT_SECONDS = 10.0
 # short gap shouldn't flip the relay off and on again.
 OHMONWIFI_FAILSAFE_GRACE = timedelta(minutes=60)
 
+# Physical sanity bounds for outdoor temperature readings. Any real climate
+# sits well inside -60..+60 °C; values outside this range are sensor faults
+# (e.g. DS18B20's 85 °C power-on reading, Modbus error sentinels, or a
+# misconfigured template feedback loop) and are treated as unavailable.
+OUTDOOR_TEMP_MIN_C = -60.0
+OUTDOOR_TEMP_MAX_C = 60.0
+
 # Fallback range for the heat-curve-offset dial when the target entity's own
 # `min`/`max` attributes cannot be read (entity briefly unavailable, or an
 # `input_number` with no configured bounds). Matches the worked example this
@@ -1512,7 +1519,7 @@ class TrueTempCoordinator(DataUpdateCoordinator[HeuristicResult]):
                     f"(limit {max_age_hours:g} h)"
                 )
         value = _as_float(state, "temperature" if is_weather else None)
-        if value is None:
+        if value is None or not math.isfinite(value):
             raise UpdateFailed(
                 f"Outdoor temperature sensor {entity_id} has no numeric "
                 f"{'temperature' if is_weather else 'state'}"
@@ -1521,7 +1528,19 @@ class TrueTempCoordinator(DataUpdateCoordinator[HeuristicResult]):
             "temperature_unit" if is_weather else "unit_of_measurement",
             UnitOfTemperature.CELSIUS,
         )
-        return TemperatureConverter.convert(value, unit, UnitOfTemperature.CELSIUS)
+        value_c = TemperatureConverter.convert(value, unit, UnitOfTemperature.CELSIUS)
+        if not math.isfinite(value_c):
+            raise UpdateFailed(
+                f"Outdoor temperature sensor {entity_id} has no numeric "
+                f"{'temperature' if is_weather else 'state'}"
+            )
+        if not (OUTDOOR_TEMP_MIN_C <= value_c <= OUTDOOR_TEMP_MAX_C):
+            raise UpdateFailed(
+                f"Outdoor temperature sensor {entity_id} reading {value_c:.1f} °C "
+                f"is outside plausible bounds "
+                f"({OUTDOOR_TEMP_MIN_C:g}..{OUTDOOR_TEMP_MAX_C:g} °C)"
+            )
+        return value_c
 
     async def _read_forecast(self) -> ForecastRead:
         """Read the optional weather entity: scalars now, series for lookahead.
@@ -2171,7 +2190,11 @@ class TrueTempCoordinator(DataUpdateCoordinator[HeuristicResult]):
         if pattern is not None:
             self.daily_pattern_state = pattern
         reference = outdoor_reference_from(stored)
-        if reference is not None:
+        if (
+            reference is not None
+            and math.isfinite(reference[0])
+            and OUTDOOR_TEMP_MIN_C <= reference[0] <= OUTDOOR_TEMP_MAX_C
+        ):
             self.outdoor_guard_state = OutdoorGuardState(
                 accepted_c=reference[0], accepted_at_s=reference[1]
             )
@@ -3383,17 +3406,14 @@ class TrueTempCoordinator(DataUpdateCoordinator[HeuristicResult]):
             entity_id=entity_id,
         )
 
-    async def _async_push_heat_curve_offset(self, result: HeuristicResult) -> None:
-        """Push a delta to the pump's own heat-curve-offset parameter instead
-        of a faked outdoor reading. Zero while compensation is off — the same
-        "preview without touching the pump" semantics the outdoor-spoof path
-        gets by publishing the unmodified raw temperature.
-        """
-        entity_id = self.heat_curve_offset_entity_id
-        self._sync_heat_curve_offset_issues(entity_id)
-        if not entity_id:
-            return
-        if not self.is_active:
+    def heat_curve_offset_value(
+        self, result: HeuristicResult, *, active: bool | None = None
+    ) -> int:
+        """Compute the exact whole-number heat-curve offset pushed to the pump
+        (and published by `HeatPumpOffsetSensor`), clamped to the configured
+        target entity's bounds (or fallback bounds when no entity is set)."""
+        is_active = self.is_active if active is None else active
+        if not is_active:
             value = 0
         elif result.heating_hard_limit_engaged:
             # Fixed rather than derived from `compensated - raw`: raw keeps
@@ -3412,22 +3432,29 @@ class TrueTempCoordinator(DataUpdateCoordinator[HeuristicResult]):
         # the computed delta can legitimately exceed - see heat_curve_offset_c's
         # docstring - and number.set_value raises rather than truncating out
         # of range, so clamp to the entity's own bounds before anything else
-        # touches `value` (the dedupe/reassert cache below included, so a
-        # value this can never actually deliver is never chased forever).
-        is_climate = entity_id.startswith("climate.")
-        ha_unit = self.hass.config.units.temperature_unit
-        min_attr = "min_temp" if is_climate else "min"
-        max_attr = "max_temp" if is_climate else "max"
-        bounds_args = (
-            entity_id,
-            min_attr,
-            max_attr,
-            HEAT_CURVE_OFFSET_FALLBACK_MIN_C,
-            HEAT_CURVE_OFFSET_FALLBACK_MAX_C,
-            ha_unit if is_climate else None,
-        )
-        lo, hi = self._entity_bounds(*bounds_args)
-        if self.is_active and (result.heating_paused or result.excess_heat_source):
+        # touches `value` (the dedupe/reassert cache and diagnostic sensor
+        # included, so a value this can never actually deliver is never chased
+        # or echoed back through template sensors).
+        entity_id = self.heat_curve_offset_entity_id
+        if entity_id:
+            is_climate = entity_id.startswith("climate.")
+            ha_unit = self.hass.config.units.temperature_unit
+            min_attr = "min_temp" if is_climate else "min"
+            max_attr = "max_temp" if is_climate else "max"
+            lo, hi = self._entity_bounds(
+                entity_id,
+                min_attr,
+                max_attr,
+                HEAT_CURVE_OFFSET_FALLBACK_MIN_C,
+                HEAT_CURVE_OFFSET_FALLBACK_MAX_C,
+                ha_unit if is_climate else None,
+            )
+        else:
+            lo, hi = (
+                HEAT_CURVE_OFFSET_FALLBACK_MIN_C,
+                HEAT_CURVE_OFFSET_FALLBACK_MAX_C,
+            )
+        if is_active and (result.heating_paused or result.excess_heat_source):
             value = hi if self.heat_curve_offset_invert else lo
         value = round(max(lo, min(hi, value)))
         # Rounding can step past a fractional bound (max 1.5 -> 2), which the
@@ -3436,6 +3463,21 @@ class TrueTempCoordinator(DataUpdateCoordinator[HeuristicResult]):
             value = math.floor(hi)
         elif value < lo:
             value = math.ceil(lo)
+        return value
+
+    async def _async_push_heat_curve_offset(self, result: HeuristicResult) -> None:
+        """Push a delta to the pump's own heat-curve-offset parameter instead
+        of a faked outdoor reading. Zero while compensation is off — the same
+        "preview without touching the pump" semantics the outdoor-spoof path
+        gets by publishing the unmodified raw temperature.
+        """
+        entity_id = self.heat_curve_offset_entity_id
+        self._sync_heat_curve_offset_issues(entity_id)
+        if not entity_id:
+            return
+        value = self.heat_curve_offset_value(result)
+        is_climate = entity_id.startswith("climate.")
+        ha_unit = self.hass.config.units.temperature_unit
         # Prefer the entity's own current state over the local cache — cheaper
         # than a timer and exactly correct, since it catches a reset by
         # anything else immediately instead of waiting out the reassert
