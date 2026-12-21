@@ -68,11 +68,7 @@ from .const import (
     OUTPUT_MODE_OUTDOOR_SPOOF,
 )
 from .coordinator import TrueTempCoordinator
-from .heuristic import (
-    HeuristicResult,
-    heat_curve_offset_c,
-    heating_hard_limit_offset_c,
-)
+from .heuristic import HeuristicResult
 from .holiday import HOLIDAY_PHASES
 from .learner import (
     FREEZE_REASON_COMPENSATION_OFF,
@@ -276,20 +272,7 @@ class HeatPumpOffsetSensor(TrueTempEntity, SensorEntity):
         result: HeuristicResult | None = self.coordinator.data
         if result is None:
             return None
-        if not self.coordinator.is_active:
-            return 0
-        if result.heating_hard_limit_engaged:
-            # Same fixed value `_async_push_heat_curve_offset` sends while the
-            # hard limit holds — see `heating_hard_limit_offset_c`'s
-            # docstring. Falling through to the raw-derived formula below
-            # would flap this sensor even though the pump itself now gets a
-            # stable number.
-            return heating_hard_limit_offset_c(self.coordinator.heat_curve_offset_invert)
-        return heat_curve_offset_c(
-            result.compensated_outdoor_temp_c,
-            result.raw_outdoor_temp_c,
-            self.coordinator.heat_curve_offset_invert,
-        )
+        return self.coordinator.heat_curve_offset_value(result)
 
 
 class IndoorClimateTargetSensor(TrueTempEntity, SensorEntity):
@@ -573,13 +556,7 @@ class StatusSensor(TrueTempEntity, SensorEntity):
                 recommended - result.raw_outdoor_temp_c, 2
             )
             breakdown["recommended_heat_pump_offset"] = (
-                heating_hard_limit_offset_c(self.coordinator.heat_curve_offset_invert)
-                if result.heating_hard_limit_engaged
-                else heat_curve_offset_c(
-                    recommended,
-                    result.raw_outdoor_temp_c,
-                    self.coordinator.heat_curve_offset_invert,
-                )
+                self.coordinator.heat_curve_offset_value(result, active=True)
             )
             breakdown["active"] = self.coordinator.is_active
             breakdown["output_mode"] = self.coordinator.output_mode
