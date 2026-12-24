@@ -52,6 +52,7 @@ def _load_coordinator_helpers():
         "async_load_state",
         "_entity_bounds",
         "heat_curve_offset_value",
+        "compensated_outdoor_value",
     }
     namespace = dict(
         math=math,
@@ -66,6 +67,8 @@ def _load_coordinator_helpers():
         CONF_OUTDOOR_TEMP_SENSOR=const.CONF_OUTDOOR_TEMP_SENSOR,
         CONF_OUTDOOR_SENSOR_MAX_AGE_HOURS=const.CONF_OUTDOOR_SENSOR_MAX_AGE_HOURS,
         DEFAULT_OUTDOOR_SENSOR_MAX_AGE_HOURS=const.DEFAULT_OUTDOOR_SENSOR_MAX_AGE_HOURS,
+        OUTPUT_MODE_HEAT_CURVE_OFFSET=const.OUTPUT_MODE_HEAT_CURVE_OFFSET,
+        OUTPUT_MODE_OUTDOOR_SPOOF=const.OUTPUT_MODE_OUTDOOR_SPOOF,
         OutdoorGuardState=outdoor_guard.GuardState,
         daily_pattern_from_dict=lambda _: None,
         outdoor_reference_from=lambda stored: (
@@ -113,6 +116,7 @@ def _make_coord(states: dict[str, SimpleNamespace] | None = None, **overrides):
         outdoor_guard_state=outdoor_guard.initial_state(),
         daily_pattern_state=None,
         is_active=True,
+        output_mode=const.OUTPUT_MODE_HEAT_CURVE_OFFSET,
         heat_curve_offset_entity_id="climate.ivt_outdoor_temp_offset",
         heat_curve_offset_invert=True,
     )
@@ -253,3 +257,78 @@ class TestHeatCurveOffsetValueClamping:
         result = self._result()
         assert coord.heat_curve_offset_value(result) == 0
         assert coord.heat_curve_offset_value(result, active=True) == 12
+
+
+class TestCompensatedOutdoorValue:
+    def _result(self, **overrides):
+        base = dict(
+            raw_outdoor_temp_c=1.9,
+            compensated_outdoor_temp_c=25.0,
+            heating_hard_limit_engaged=False,
+            heating_paused=False,
+            excess_heat_source="fireplace",
+        )
+        base.update(overrides)
+        return SimpleNamespace(**base)
+
+    def test_heat_curve_offset_inverted_reflects_clamped_pump_temp(self):
+        climate_state = SimpleNamespace(
+            state="heat",
+            attributes={"min_temp": -12.0, "max_temp": 12.0},
+        )
+        coord, _ = _make_coord(
+            {"climate.ivt_outdoor_temp_offset": climate_state},
+            output_mode=const.OUTPUT_MODE_HEAT_CURVE_OFFSET,
+            heat_curve_offset_entity_id="climate.ivt_outdoor_temp_offset",
+            heat_curve_offset_invert=True,
+        )
+        # Excess heat pause targets 25.0 internally, but +12 max offset gives 1.9 + 12 = 13.9.
+        assert coord.compensated_outdoor_value(self._result()) == pytest.approx(13.9)
+        # Normal operation: +1.92 delta rounds to +2 -> 1.9 + 2 = 3.9.
+        normal = self._result(compensated_outdoor_temp_c=3.82, excess_heat_source=None)
+        assert coord.compensated_outdoor_value(normal) == pytest.approx(3.9)
+        # Cold clamp: -20.0 target (-21.9 delta) clamps to -12 -> 1.9 - 12 = -10.1.
+        cold = self._result(compensated_outdoor_temp_c=-20.0, excess_heat_source=None)
+        assert coord.compensated_outdoor_value(cold) == pytest.approx(-10.1)
+
+    def test_heat_curve_offset_non_inverted_reflects_clamped_pump_temp(self):
+        number_state = SimpleNamespace(
+            state="0",
+            attributes={"min": -10.0, "max": 10.0},
+        )
+        coord, _ = _make_coord(
+            {"number.nibe_offset": number_state},
+            output_mode=const.OUTPUT_MODE_HEAT_CURVE_OFFSET,
+            heat_curve_offset_entity_id="number.nibe_offset",
+            heat_curve_offset_invert=False,
+        )
+        # Excess heat pause pushes -10 (minimum heating) -> 1.9 - (-10) = 11.9.
+        assert coord.compensated_outdoor_value(self._result()) == pytest.approx(11.9)
+        # Normal heat call: -2.0 delta pushes +2 -> 1.9 - 2 = -0.1.
+        warm_call = self._result(compensated_outdoor_temp_c=-0.1, excess_heat_source=None)
+        assert coord.compensated_outdoor_value(warm_call) == pytest.approx(-0.1)
+
+    def test_inactive_returns_raw_and_active_override_returns_clamped_recommendation(self):
+        climate_state = SimpleNamespace(
+            state="heat",
+            attributes={"min_temp": -12.0, "max_temp": 12.0},
+        )
+        coord, _ = _make_coord(
+            {"climate.ivt_outdoor_temp_offset": climate_state},
+            is_active=False,
+            output_mode=const.OUTPUT_MODE_HEAT_CURVE_OFFSET,
+            heat_curve_offset_invert=True,
+        )
+        result = self._result()
+        assert coord.compensated_outdoor_value(result) == pytest.approx(1.9)
+        assert coord.compensated_outdoor_value(result, active=True) == pytest.approx(13.9)
+
+    def test_outdoor_spoof_mode_keeps_full_compensated_outdoor(self):
+        coord, _ = _make_coord(
+            output_mode=const.OUTPUT_MODE_OUTDOOR_SPOOF,
+            is_active=True,
+        )
+        result = self._result()
+        assert coord.compensated_outdoor_value(result) == pytest.approx(25.0)
+        coord.is_active = False
+        assert coord.compensated_outdoor_value(result) == pytest.approx(1.9)

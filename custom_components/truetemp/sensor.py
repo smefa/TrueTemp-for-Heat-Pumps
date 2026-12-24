@@ -159,9 +159,10 @@ class CompensatedOutdoorTempSensor(TrueTempEntity, SensorEntity):
     """The compensated (fake) outdoor temperature.
 
     In OUTPUT_MODE_OUTDOOR_SPOOF this is the value pushed to the pump's weather
-    curve. In OUTPUT_MODE_HEAT_CURVE_OFFSET the pump gets a curve-offset delta
-    instead, but the same fake outdoor is still published here so it stays
-    readable and graphable beside the offset.
+    curve. In OUTPUT_MODE_HEAT_CURVE_OFFSET the pump gets a clamped whole-number
+    curve-offset delta instead, so this sensor reports the effective outdoor
+    temperature that clamped offset actually delivers to the pump (`raw + offset`
+    when inverted, `raw - offset` otherwise).
 
     While compensation is off, this publishes the raw outdoor temperature
     unmodified — a true no-op that can never behave worse than the pump's own
@@ -210,9 +211,7 @@ class CompensatedOutdoorTempSensor(TrueTempEntity, SensorEntity):
         result: HeuristicResult | None = self.coordinator.data
         if result is None:
             return None
-        if not self.coordinator.is_active:
-            return result.raw_outdoor_temp_c
-        return result.compensated_outdoor_temp_c
+        return self.coordinator.compensated_outdoor_value(result)
 
     @property
     def extra_state_attributes(self) -> dict:
@@ -532,7 +531,8 @@ class StatusSensor(TrueTempEntity, SensorEntity):
         # the number itself, exactly one of which is available at a time.
         if result is not None:
             breakdown = asdict(result)
-            recommended = breakdown.pop("compensated_outdoor_temp_c")
+            breakdown.pop("compensated_outdoor_temp_c")
+            recommended = self.coordinator.compensated_outdoor_value(result, active=True)
             breakdown["recommended_compensated_outdoor_temp_c"] = recommended
             # These four are already published above, under friendlier names
             # (indoor_sensor_ok, wind_forecast_ok, cloud_sun_forecast_ok,

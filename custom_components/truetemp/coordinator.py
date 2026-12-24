@@ -3465,6 +3465,31 @@ class TrueTempCoordinator(DataUpdateCoordinator[HeuristicResult]):
             value = math.ceil(lo)
         return value
 
+    def compensated_outdoor_value(
+        self, result: HeuristicResult, *, active: bool | None = None
+    ) -> float:
+        """Compute the effective compensated outdoor temperature.
+
+        In `outdoor_spoof` mode this is `result.compensated_outdoor_temp_c`
+        (or `result.raw_outdoor_temp_c` while inactive).
+
+        In `heat_curve_offset` mode the pump receives a clamped whole-number
+        curve offset rather than a spoofed outdoor reading directly. Deriving
+        the compensated outdoor temperature from that clamped offset
+        (`raw + offset` when inverted, `raw - offset` otherwise) keeps the
+        diagnostic sensor and status attributes aligned with what the pump
+        actually sees, even when the heuristic targets `OUTPUT_SANITY_MAX_C`
+        (e.g., 25 °C during an excess-heat pause) beyond the dial's bounds.
+        """
+        is_active = self.is_active if active is None else active
+        if not is_active:
+            return result.raw_outdoor_temp_c
+        if self.output_mode == OUTPUT_MODE_HEAT_CURVE_OFFSET:
+            offset = self.heat_curve_offset_value(result, active=True)
+            delta = offset if self.heat_curve_offset_invert else -offset
+            return round(result.raw_outdoor_temp_c + delta, 2)
+        return result.compensated_outdoor_temp_c
+
     async def _async_push_heat_curve_offset(self, result: HeuristicResult) -> None:
         """Push a delta to the pump's own heat-curve-offset parameter instead
         of a faked outdoor reading. Zero while compensation is off — the same
