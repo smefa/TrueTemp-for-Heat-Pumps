@@ -68,7 +68,9 @@ from .log_once import ProblemLog
 from .excess_heat import (
     ExcessHeatState,
     advance as advance_excess_heat,
+    from_dict as excess_heat_from_dict,
     source_lost as excess_heat_source_lost,
+    to_dict as excess_heat_to_dict,
 )
 from .heating_pause import (
     HeatingPause,
@@ -2157,6 +2159,13 @@ class TrueTempCoordinator(DataUpdateCoordinator[HeuristicResult]):
         payload["daily_pattern"] = daily_pattern_to_dict(
             daily_pattern if daily_pattern is not None else self.daily_pattern_state
         )
+        excess_heat_payload = excess_heat_to_dict(
+            self.excess_heat_state,
+            now_s=time.monotonic(),
+            wall_s=dt_util.utcnow().timestamp(),
+        )
+        if excess_heat_payload is not None:
+            payload["excess_heat"] = excess_heat_payload
         return payload
 
     def _schedule_state_save(self) -> None:
@@ -2189,6 +2198,13 @@ class TrueTempCoordinator(DataUpdateCoordinator[HeuristicResult]):
         )
         if pattern is not None:
             self.daily_pattern_state = pattern
+        excess_heat = excess_heat_from_dict(
+            stored.get("excess_heat") if isinstance(stored, dict) else None,
+            now_s=time.monotonic(),
+            wall_s=dt_util.utcnow().timestamp(),
+        )
+        if excess_heat is not None:
+            self.excess_heat_state = excess_heat
         reference = outdoor_reference_from(stored)
         if (
             reference is not None
@@ -3208,6 +3224,7 @@ class TrueTempCoordinator(DataUpdateCoordinator[HeuristicResult]):
             or self._manual_target_adjustment_c
             or self._price_recovery_adjustment_c < 0
         )
+        prev_excess = self.excess_heat_state
         self.excess_heat_state = advance_excess_heat(
             self.excess_heat_state, now_s=now,
             indoor_c=min(self.indoor_sensor_readings.values(), default=None),
@@ -3221,6 +3238,11 @@ class TrueTempCoordinator(DataUpdateCoordinator[HeuristicResult]):
                 self.entry, CONF_EXCESS_HEAT_MARGIN_C, DEFAULT_EXCESS_HEAT_MARGIN_C,
             )),
         )
+        if (
+            self.excess_heat_state.source != prev_excess.source
+            or self.excess_heat_state.holdoff_until_s > prev_excess.holdoff_until_s
+        ):
+            self._schedule_state_save()
         if self.excess_heat_state.holdoff_until_s > now:
             self.learner_state = replace(
                 self.learner_state,

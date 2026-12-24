@@ -9,6 +9,7 @@ import logging
 import math
 from pathlib import Path
 import sys
+import time
 from types import MethodType, SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -18,6 +19,7 @@ sys.path.insert(0, str(Path(__file__).parent))
 from loader import load  # noqa: E402
 
 const = load("const")
+excess_heat = load("excess_heat")
 heuristic = load("heuristic")
 outdoor_guard = load("outdoor_guard")
 
@@ -71,6 +73,8 @@ def _load_coordinator_helpers():
         OUTPUT_MODE_OUTDOOR_SPOOF=const.OUTPUT_MODE_OUTDOOR_SPOOF,
         OutdoorGuardState=outdoor_guard.GuardState,
         daily_pattern_from_dict=lambda _: None,
+        excess_heat_from_dict=excess_heat.from_dict,
+        time=time,
         outdoor_reference_from=lambda stored: (
             tuple(stored["outdoor_reference"])
             if isinstance(stored, dict) and "outdoor_reference" in stored
@@ -115,6 +119,7 @@ def _make_coord(states: dict[str, SimpleNamespace] | None = None, **overrides):
         _store=SimpleNamespace(async_load=AsyncMock(return_value=None)),
         outdoor_guard_state=outdoor_guard.initial_state(),
         daily_pattern_state=None,
+        excess_heat_state=excess_heat.ExcessHeatState(),
         is_active=True,
         output_mode=const.OUTPUT_MODE_HEAT_CURVE_OFFSET,
         heat_curve_offset_entity_id="climate.ivt_outdoor_temp_offset",

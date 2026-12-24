@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import ast
 import asyncio
+from datetime import datetime, timezone
 import sys
+import time
 from pathlib import Path
 from types import MethodType, SimpleNamespace
 from unittest.mock import AsyncMock
@@ -20,6 +22,7 @@ lag = load("lag")
 learner = load("learner")
 store = load("learner_store")
 daily_pattern = load("daily_pattern")
+excess_heat = load("excess_heat")
 target_recovery = load("target_recovery")
 
 
@@ -40,6 +43,9 @@ def coordinator():
         learner_serialize=store.serialize,
         daily_pattern_initial_state=daily_pattern.initial_state,
         daily_pattern_to_dict=daily_pattern.to_dict,
+        excess_heat_to_dict=excess_heat.to_dict,
+        time=time,
+        dt_util=SimpleNamespace(utcnow=lambda: datetime(2026, 12, 24, 13, 0, tzinfo=timezone.utc)),
         LearnerState=learner.LearnerState,
         LagState=lag.LagState,
         DailyPatternState=daily_pattern.DailyPatternState,
@@ -64,6 +70,7 @@ def coordinator():
         daily_pattern_state=daily_pattern.update(
             daily_pattern.initial_state(), "2026-11-30", False, 20.5, 0.3, 1.0
         ),
+        excess_heat_state=excess_heat.ExcessHeatState(),
         learner_result=object(),
         lag_result=object(),
         daily_pattern_result=object(),

@@ -157,3 +157,84 @@ def test_source_change_does_not_inherit_another_sources_timer():
 
 def test_slow_margin_is_configurable():
     assert not slow(margin_c=2.0).source
+
+
+def test_persist_roundtrip_keeps_active_fireplace_pause_across_short_restart():
+    active = slow()  # fireplace active at minute 45 (now_s=2700)
+    payload = heat.to_dict(active, now_s=2700.0, wall_s=1_700_000_000.0)
+    assert payload is not None
+    assert payload["source"] == "fireplace"
+
+    # Restart takes 2 minutes; new process monotonic clock starts low (10s).
+    restored = heat.from_dict(payload, now_s=10.0, wall_s=1_700_000_120.0)
+    assert restored is not None
+    assert restored.source == "fireplace"
+    assert restored.learning_frozen(10.0)
+
+    # First refresh 30s after load with room still hot keeps pause active.
+    after = tick(restored, 40 / 60, indoor=23.0)
+    assert after.source == "fireplace"
+    assert after.learning_frozen(40.0)
+
+
+def test_persist_restored_pause_releases_immediately_if_room_already_cooled():
+    active = slow()
+    payload = heat.to_dict(active, now_s=2700.0, wall_s=1_700_000_000.0)
+    restored = heat.from_dict(payload, now_s=10.0, wall_s=1_700_000_120.0)
+    assert restored is not None
+
+    # Indoor already cooled to target + 0.5 -> releases on first tick with holdoff.
+    after = tick(restored, 15 / 60, indoor=22.0)
+    assert after.source is None
+    assert after.learning_frozen(15.0)
+
+
+def test_persist_discards_active_pause_after_long_outage_or_clock_rollback():
+    active = slow()
+    payload = heat.to_dict(active, now_s=2700.0, wall_s=1_700_000_000.0)
+    # 21 minutes > MAX_GAP_S (20 min) -> pause discarded.
+    assert heat.from_dict(payload, now_s=10.0, wall_s=1_700_001_260.0) is None
+    # Clock went backwards -> discarded.
+    assert heat.from_dict(payload, now_s=10.0, wall_s=1_699_999_900.0) is None
+
+
+def test_persist_preserves_remaining_learning_holdoff_across_restart():
+    released = tick(slow(), 60, indoor=22.0)  # holdoff = 3600 + 2700 = 6300
+    assert released.source is None
+    assert released.learning_frozen(3600.0)
+
+    payload = heat.to_dict(released, now_s=3600.0, wall_s=1_700_000_000.0)
+    assert payload is not None
+    assert "source" not in payload
+    assert payload["holdoff_remaining_s"] == pytest.approx(2700.0)
+
+    # 30 minutes elapsed during outage: pause wouldn't survive, but 15 min holdoff remains.
+    restored = heat.from_dict(payload, now_s=50.0, wall_s=1_700_001_800.0)
+    assert restored is not None
+    assert restored.source is None
+    assert restored.learning_frozen(50.0)
+    assert restored.learning_frozen(50.0 + 899.0)
+    assert not restored.learning_frozen(50.0 + 901.0)
+
+
+def test_persist_ignores_idle_or_pre_trigger_state():
+    idle = heat.ExcessHeatState()
+    assert heat.to_dict(idle, now_s=100.0, wall_s=1_700_000_000.0) is None
+
+    # 30 minutes of slow rise (not yet triggered at 45 min) -> not persisted.
+    pending = tick(tick(tick(heat.ExcessHeatState(), 0), 15), 30)
+    assert pending.source is None
+    assert heat.to_dict(pending, now_s=1800.0, wall_s=1_700_000_000.0) is None
+
+
+def test_persist_rejects_malformed_payloads():
+    for bad in (
+        None,
+        "bad",
+        {},
+        {"saved_at_s": True},
+        {"saved_at_s": float("nan")},
+        {"saved_at_s": 1_700_000_000.0, "source": "bogus", "target_c": 21.0, "sensors": ["a"]},
+        {"saved_at_s": 1_700_000_000.0, "source": "fireplace", "target_c": 21.0, "sensors": []},
+    ):
+        assert heat.from_dict(bad, now_s=10.0, wall_s=1_700_000_010.0) is None

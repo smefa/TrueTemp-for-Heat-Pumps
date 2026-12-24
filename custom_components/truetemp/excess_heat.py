@@ -1,6 +1,8 @@
 """Measured excess warmth detection, independent of Home Assistant.
 
-Times use the coordinator's monotonic clock. State is deliberately not persisted.
+Times use the coordinator's monotonic clock. Active pause and learning holdoff
+are persisted across short restarts via wall-clock timestamps; pre-trigger
+timers and samples are not persisted.
 Flat but reporting sensors are valid; freshness belongs to the input reader.
 """
 
@@ -11,6 +13,7 @@ import math
 
 RATE_WINDOW_S = 15 * 60
 MAX_GAP_S = 20 * 60
+MAX_HOLDOFF_S = 24 * 3600
 SOLAR_MIN_GAIN_C = 0.3
 
 
@@ -37,6 +40,93 @@ def source_lost(state: ExcessHeatState, now_s: float, rise_hours: float) -> Exce
     if state.source or state.fast_rise:
         until = max(until, now_s + max(0.0, rise_hours) * 3600)
     return ExcessHeatState(holdoff_until_s=until)
+
+
+def to_dict(state: ExcessHeatState, *, now_s: float, wall_s: float) -> dict | None:
+    """Serialize active pause and/or remaining learning holdoff for restart recovery.
+
+    Returns None when neither a pause nor a learning holdoff is active.
+    Pre-trigger timers and samples are not persisted.
+    """
+    holdoff_remaining_s = max(0.0, state.holdoff_until_s - now_s)
+    has_source = (
+        state.source in ("fireplace", "solar")
+        and state.target_c is not None
+        and math.isfinite(state.target_c)
+        and bool(state.sensors)
+    )
+    if not has_source and holdoff_remaining_s <= 0.0:
+        return None
+    if not math.isfinite(wall_s):
+        return None
+    payload: dict[str, object] = {
+        "saved_at_s": float(wall_s),
+        "holdoff_remaining_s": round(min(holdoff_remaining_s, MAX_HOLDOFF_S), 1),
+    }
+    if has_source:
+        payload["source"] = state.source
+        payload["target_c"] = float(state.target_c)
+        payload["sensors"] = sorted(state.sensors)
+    return payload
+
+
+def from_dict(
+    data: object, *, now_s: float, wall_s: float
+) -> ExcessHeatState | None:
+    """Restore active pause and/or learning holdoff after a restart.
+
+    Active pauses are discarded if the restart gap exceeds MAX_GAP_S (20 min)
+    or if the wall clock moved backwards. Remaining learning holdoff is
+    adjusted by elapsed wall time and restored while positive.
+    """
+    if not isinstance(data, dict) or not math.isfinite(wall_s):
+        return None
+    saved_at = data.get("saved_at_s")
+    if not isinstance(saved_at, (int, float)) or isinstance(saved_at, bool):
+        return None
+    if not math.isfinite(saved_at):
+        return None
+    elapsed_s = wall_s - float(saved_at)
+    if elapsed_s < 0.0 or not math.isfinite(elapsed_s):
+        return None
+
+    holdoff_until_s = 0.0
+    raw_holdoff = data.get("holdoff_remaining_s", 0.0)
+    if (
+        isinstance(raw_holdoff, (int, float))
+        and not isinstance(raw_holdoff, bool)
+        and math.isfinite(raw_holdoff)
+        and raw_holdoff > 0.0
+    ):
+        remaining = min(float(raw_holdoff), MAX_HOLDOFF_S) - elapsed_s
+        if remaining > 0.0:
+            holdoff_until_s = now_s + remaining
+
+    source = data.get("source")
+    target_c = data.get("target_c")
+    raw_sensors = data.get("sensors")
+    if (
+        elapsed_s <= MAX_GAP_S
+        and source in ("fireplace", "solar")
+        and isinstance(target_c, (int, float))
+        and not isinstance(target_c, bool)
+        and math.isfinite(target_c)
+        and isinstance(raw_sensors, list)
+        and raw_sensors
+        and all(isinstance(s, str) and s for s in raw_sensors)
+    ):
+        return ExcessHeatState(
+            source=source,
+            samples=((now_s - elapsed_s, float(target_c)),),
+            target_c=float(target_c),
+            sensors=frozenset(raw_sensors),
+            candidate_source=source,
+            holdoff_until_s=holdoff_until_s,
+        )
+
+    if holdoff_until_s > now_s:
+        return ExcessHeatState(holdoff_until_s=holdoff_until_s)
+    return None
 
 
 def advance(
