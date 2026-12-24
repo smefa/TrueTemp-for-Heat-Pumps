@@ -159,6 +159,35 @@ def test_slow_margin_is_configurable():
     assert not slow(margin_c=2.0).source
 
 
+def test_coldest_room_floor_blocks_start_and_releases_active_pause():
+    # Coldest room at/below floor prevents triggering even when aggregate is hot.
+    blocked = slow(indoor=24.0, coldest_c=18.0, minimum_c=18.0)
+    assert not blocked.source and blocked.slow_since_s is None
+
+    # Above floor allows normal pause on aggregated temperature.
+    active = slow(indoor=24.0, coldest_c=19.5, minimum_c=18.0)
+    assert active.source == "fireplace"
+
+    # Dropping coldest room to floor releases immediately with learning holdoff.
+    released = tick(active, 60, indoor=24.0, coldest_c=18.0, minimum_c=18.0)
+    assert not released.source
+    assert released.learning_frozen(60 * 60)
+
+    # Missing coldest reading when a floor is configured also releases.
+    missing = tick(active, 60, indoor=24.0, coldest_c=None, minimum_c=18.0)
+    assert not missing.source
+    assert missing.learning_frozen(60 * 60)
+
+
+def test_fast_rise_cleared_with_holdoff_when_coldest_hits_floor():
+    state = tick(heat.ExcessHeatState(), 0, 21.5, coldest_c=19.0, minimum_c=18.0)
+    state = tick(state, 15, 22.5, coldest_c=19.0, minimum_c=18.0)
+    assert state.fast_rise and not state.source
+    state = tick(state, 20, 23.0, coldest_c=18.0, minimum_c=18.0)
+    assert not state.fast_rise and not state.source
+    assert state.learning_frozen(20 * 60)
+
+
 def test_persist_roundtrip_keeps_active_fireplace_pause_across_short_restart():
     active = slow()  # fireplace active at minute 45 (now_s=2700)
     payload = heat.to_dict(active, now_s=2700.0, wall_s=1_700_000_000.0)

@@ -3227,7 +3227,7 @@ class TrueTempCoordinator(DataUpdateCoordinator[HeuristicResult]):
         prev_excess = self.excess_heat_state
         self.excess_heat_state = advance_excess_heat(
             self.excess_heat_state, now_s=now,
-            indoor_c=min(self.indoor_sensor_readings.values(), default=None),
+            indoor_c=preview.indoor_temp_c,
             target_c=self._effective_target_c, sensors=contributing,
             available=ready and preview.indoor_data_available,
             fireplace_enabled=self.excess_heat_enabled,
@@ -3237,6 +3237,8 @@ class TrueTempCoordinator(DataUpdateCoordinator[HeuristicResult]):
             margin_c=float(_entry_value(
                 self.entry, CONF_EXCESS_HEAT_MARGIN_C, DEFAULT_EXCESS_HEAT_MARGIN_C,
             )),
+            coldest_c=min(self.indoor_sensor_readings.values(), default=None),
+            minimum_c=self.comfort_min_c,
         )
         if (
             self.excess_heat_state.source != prev_excess.source

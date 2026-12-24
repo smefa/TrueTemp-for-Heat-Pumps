@@ -275,14 +275,21 @@ def test_fast_heat_freezes_same_learning_tick_and_preserves_table(coordinator):
     assert instance.learner_state.holdoff_until_s > clock[0]
 
 
-def test_coldest_room_and_partial_sensor_failure_prevent_pause(coordinator):
+def test_aggregated_trigger_coldest_floor_and_partial_sensor_failure(coordinator):
     instance, clock, _ = coordinator
     prepare_room(instance, count=2)
-    for _ in range(5):
+    # Aggregated indoor (23.0) triggers fireplace even when one room stays at target (21.0),
+    # because the coldest room is above comfort_min_c (18.0).
+    for _ in range(4):
         instance.indoor_sensor_readings = {"hot": 25.0, "cold": 21.0}
         instance.refresh(indoor_temp_c=23.0, indoor_contributing=frozenset({"hot", "cold"}))
         clock[0] += 900
+    assert instance.excess_heat_state.source == "fireplace"
+    # Coldest room hitting comfort_min_c releases immediately even while aggregate stays hot.
+    instance.indoor_sensor_readings = {"hot": 28.0, "cold": 18.0}
+    instance.refresh(indoor_temp_c=23.0, indoor_contributing=frozenset({"hot", "cold"}))
     assert not instance.excess_heat_state.source
+    # Missing one configured sensor still prevents triggering.
     for _ in range(5):
         instance.indoor_sensor_readings = {"hot": 25.0}
         instance.refresh(indoor_temp_c=25.0, indoor_contributing=frozenset({"hot"}))
@@ -349,6 +356,7 @@ def test_current_cycle_deliberate_heat_cannot_trigger(coordinator, deliberate):
     instance._effective_target_c = 21.0
     instance.indoor_sensor_readings = {"room": 24.0}
     values = dict(
+        indoor_temp_c=24.0,
         solar_effect=0.0, cloud_data_available=False,
         indoor_data_available=True, heating_hard_limit_engaged=False,
         precharge_active=False, price_catchup_c=0.0, weather_preramp_active=False,

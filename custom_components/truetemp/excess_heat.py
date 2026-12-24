@@ -144,15 +144,37 @@ def advance(
     excluded: bool,
     rise_hours: float,
     margin_c: float = 1.5,
+    coldest_c: float | None = None,
+    minimum_c: float | None = None,
 ) -> ExcessHeatState:
     """Advance timers on every refresh; use a 15-minute observed rise window.
 
     No evidence is bridged over a gap >20 minutes, sensor/target changes or
     deliberate heating. Every configured room must be available at the caller.
+    When `minimum_c` is provided, `coldest_c` must be finite and strictly above
+    `minimum_c` to start or keep a pause.
     Solar uses the existing learner's meaningful-gain threshold, rather than
     requiring 2 C of modelled gain (which missed the recorded morning events).
     """
-    valid = available and indoor_c is not None and math.isfinite(indoor_c)
+    valid = (
+        available
+        and indoor_c is not None
+        and math.isfinite(indoor_c)
+        and (
+            minimum_c is None
+            or (
+                math.isfinite(minimum_c)
+                and coldest_c is not None
+                and math.isfinite(coldest_c)
+            )
+        )
+    )
+    below_minimum = (
+        valid
+        and minimum_c is not None
+        and coldest_c is not None
+        and coldest_c <= minimum_c
+    )
     discontinuity = (
         state.target_c != target_c or state.sensors != sensors
         or bool(state.samples and (
@@ -163,7 +185,7 @@ def advance(
     solar_eligible = solar_enabled and solar_gain_c >= SOLAR_MIN_GAIN_C
     candidate = "solar" if solar_eligible else "fireplace" if fireplace_enabled else None
     release = bool(state.source and (
-        not valid or excluded or discontinuity
+        not valid or excluded or below_minimum or discontinuity
         or (state.source == "fireplace" and (
             not fireplace_enabled or indoor_c <= target_c + 0.5
         ))
@@ -173,12 +195,12 @@ def advance(
         ))
     ))
     holdoff = state.holdoff_until_s
-    if release or (state.fast_rise and (not valid or excluded or discontinuity)):
+    if release or (state.fast_rise and (not valid or excluded or below_minimum or discontinuity)):
         holdoff = max(holdoff, now_s + max(0.0, rise_hours) * 3600)
-    if not valid or excluded or discontinuity or release:
+    if not valid or excluded or below_minimum or discontinuity or release:
         state = ExcessHeatState(holdoff_until_s=holdoff, target_c=target_c, sensors=sensors)
         # A reset must not start a new timer on the same observation.
-        if not valid or excluded or release:
+        if not valid or excluded or below_minimum or release:
             return state
 
     if state.source:
