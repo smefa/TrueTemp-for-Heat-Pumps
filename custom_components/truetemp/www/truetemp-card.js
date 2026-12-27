@@ -103,6 +103,205 @@ function fmt(template, vars) {
   return template.replace(/\{(\w+)\}/g, (_, key) => (key in vars ? vars[key] : `{${key}}`));
 }
 
+// Recorder-backed price colouring (same scale as EMHASS Companion):
+// P1..P90 of 30-day time-weighted history anchors the 7-stop ramp; <=0 or <P1
+// is deep blue; P90..P98 fades red into purple. Falls back to the forecast's
+// own min..max when history is unavailable or shorter than two days.
+const PRICE_REF_DAYS = 30;
+const PRICE_REF_MIN_MS = 2 * 86400000;
+const PRICE_REF_REFRESH_MS = 12 * 3600000;
+const PRICE_REF_RETRY_MS = 30 * 60000;
+const PRICE_REF_LOW = 0.01;
+const PRICE_REF_HIGH = 0.9;
+const PRICE_REF_PEAK = 0.98;
+const PRICE_DEEP_BLUE = "#1e88e5";
+const PRICE_PURPLE = "#ab47bc";
+const PRICE_RAMP = [
+  "#4fc3f7",
+  "#1de9b6",
+  "var(--success-color, #43a047)",
+  "#b2ff59",
+  "#fdd835",
+  "#fb8c00",
+  "var(--error-color, #db4437)",
+];
+const PRICE_STOPS = [0, 0.1, 0.22, 0.36, 0.5, 0.75, 1];
+const PRICE_MIN_SPAN = 1 / 3;
+const PRICE_REF_STORAGE = "truetemp.price-ref.";
+const priceRefs = new Map();
+
+function recordedPriceSeries(result, entityId) {
+  const rows = result && entityId ? result[entityId] : null;
+  if (!Array.isArray(rows)) return [];
+  const points = [];
+  for (const row of rows) {
+    const raw = row.s !== undefined ? row.s : row.state;
+    const sec = row.lu !== undefined ? row.lu : row.lc !== undefined ? row.lc : row.last_updated;
+    if (!Number.isFinite(Number(sec))) continue;
+    const v = raw === null || raw === "" ? NaN : Number(raw);
+    points.push({ t: Number(sec) * 1000, v: Number.isFinite(v) ? v : NaN });
+  }
+  return points.sort((a, b) => a.t - b.t);
+}
+
+function computePriceRef(points, now) {
+  if (!Array.isArray(points) || points.length < 2 || !(now - points[0].t >= PRICE_REF_MIN_MS)) return null;
+  const spans = [];
+  let total = 0;
+  for (let i = 0; i < points.length; i++) {
+    const ms = (i + 1 < points.length ? points[i + 1].t : now) - points[i].t;
+    if (!(ms > 0) || !Number.isFinite(points[i].v)) continue;
+    spans.push({ v: points[i].v, ms });
+    total += ms;
+  }
+  if (!spans.length || total < PRICE_REF_MIN_MS) return null;
+  spans.sort((a, b) => a.v - b.v);
+  const at = (frac) => {
+    let seen = 0;
+    for (const s of spans) {
+      seen += s.ms;
+      if (seen >= frac * total) return s.v;
+    }
+    return spans[spans.length - 1].v;
+  };
+  const low = Math.max(at(PRICE_REF_LOW), 0);
+  const high = at(PRICE_REF_HIGH);
+  const peak = at(PRICE_REF_PEAK);
+  return high > low ? { low, high, peak } : null;
+}
+
+function loadPriceRef(entityId, now) {
+  try {
+    const raw = window.localStorage && window.localStorage.getItem(PRICE_REF_STORAGE + entityId);
+    if (!raw) return null;
+    const s = JSON.parse(raw);
+    if (
+      !s ||
+      s.p0 !== PRICE_REF_LOW ||
+      s.p1 !== PRICE_REF_HIGH ||
+      s.p2 !== PRICE_REF_PEAK ||
+      !Number.isFinite(s.low) ||
+      s.low < 0 ||
+      !Number.isFinite(s.high) ||
+      !(s.high > s.low) ||
+      !Number.isFinite(s.peak) ||
+      s.peak < s.high ||
+      !Number.isFinite(s.at)
+    ) {
+      return null;
+    }
+    return { ref: { low: s.low, high: s.high, peak: s.peak }, at: s.at <= now ? s.at : 0 };
+  } catch (_) {
+    return null;
+  }
+}
+
+function savePriceRef(entityId, ref, at) {
+  try {
+    if (!window.localStorage) return;
+    const key = PRICE_REF_STORAGE + entityId;
+    if (ref) {
+      window.localStorage.setItem(
+        key,
+        JSON.stringify({ ...ref, at, p0: PRICE_REF_LOW, p1: PRICE_REF_HIGH, p2: PRICE_REF_PEAK }),
+      );
+    } else {
+      window.localStorage.removeItem(key);
+    }
+  } catch (_) {}
+}
+
+function readPriceRef(card, hass, entityId, now) {
+  if (!entityId || !hass || typeof hass.callWS !== "function") return null;
+  let entry = priceRefs.get(entityId);
+  if (!entry) {
+    const saved = loadPriceRef(entityId, now);
+    entry = { at: saved ? saved.at : 0, ref: saved ? saved.ref : null, pending: false, waiting: new Set() };
+    priceRefs.set(entityId, entry);
+  }
+  const every = entry.ref ? PRICE_REF_REFRESH_MS : PRICE_REF_RETRY_MS;
+  const starting = !entry.pending && now - entry.at >= every;
+  if (starting || entry.pending) entry.waiting.add(card);
+  if (starting) {
+    entry.pending = true;
+    entry.at = now;
+    hass
+      .callWS({
+        type: "history/history_during_period",
+        start_time: new Date(now - PRICE_REF_DAYS * 86400000).toISOString(),
+        end_time: new Date(now).toISOString(),
+        entity_ids: [entityId],
+        minimal_response: true,
+        no_attributes: true,
+        significant_changes_only: false,
+      })
+      .then((res) => {
+        entry.ref = computePriceRef(recordedPriceSeries(res, entityId), now);
+        savePriceRef(entityId, entry.ref, now);
+      })
+      .catch(() => {
+        entry.ref = null;
+        savePriceRef(entityId, null, now);
+      })
+      .then(() => {
+        entry.pending = false;
+        const cards = Array.from(entry.waiting);
+        entry.waiting.clear();
+        for (const w of cards) {
+          if (w.isConnected !== false && typeof w.refresh === "function") w.refresh();
+        }
+      });
+  }
+  return entry.ref;
+}
+
+function rampPlace(pos) {
+  let i = 0;
+  while (i < PRICE_STOPS.length - 2 && pos >= PRICE_STOPS[i + 1]) i++;
+  const from = PRICE_STOPS[i];
+  return (i + (pos - from) / (PRICE_STOPS[i + 1] - from)) / (PRICE_STOPS.length - 1);
+}
+
+function priceScale(lo, hi, ref) {
+  const clamp = (v, a, b) => Math.min(Math.max(v, a), b);
+  const hasRef = Boolean(ref && ref.high > ref.low);
+  const flat = !(hi > lo);
+  let place;
+  if (!hasRef) {
+    place = (v) => (flat ? 1 / 3 : (v - lo) / (hi - lo));
+  } else {
+    const abs = (v) => rampPlace(clamp((v - ref.low) / (ref.high - ref.low), 0, 1));
+    const loCap = Math.max(lo, ref.low);
+    const hiCap = Math.min(hi, ref.high);
+    const from = abs(loCap);
+    const to = abs(hiCap);
+    if (flat || !(hiCap > loCap) || to - from >= PRICE_MIN_SPAN) {
+      place = abs;
+    } else {
+      const start = clamp((from + to) / 2 - PRICE_MIN_SPAN / 2, 0, 1 - PRICE_MIN_SPAN);
+      place = (v) => start + (PRICE_MIN_SPAN * (v - loCap)) / (hiCap - loCap);
+    }
+  }
+  const stops = PRICE_RAMP.length - 1;
+  const hasPeak = hasRef && Number.isFinite(ref.peak) && ref.peak >= ref.high;
+  return (v) => {
+    if (v <= 0 || (hasRef && v < ref.low)) return PRICE_DEEP_BLUE;
+    if (hasPeak && v > ref.high) {
+      if (!(ref.peak > ref.high)) return PRICE_PURPLE;
+      const mix = Math.round(clamp((v - ref.high) / (ref.peak - ref.high), 0, 1) * 100);
+      if (mix <= 0) return PRICE_RAMP[stops];
+      if (mix >= 100) return PRICE_PURPLE;
+      return `color-mix(in srgb, ${PRICE_PURPLE} ${mix}%, ${PRICE_RAMP[stops]})`;
+    }
+    const where = clamp(place(v), 0, 1) * stops;
+    const idx = Math.min(Math.floor(where), stops - 1);
+    const mix = Math.round((where - idx) * 100);
+    if (mix <= 0 || PRICE_RAMP[idx] === PRICE_RAMP[idx + 1]) return PRICE_RAMP[idx];
+    if (mix >= 100) return PRICE_RAMP[idx + 1];
+    return `color-mix(in srgb, ${PRICE_RAMP[idx + 1]} ${mix}%, ${PRICE_RAMP[idx]})`;
+  };
+}
+
 class TrueTempCard extends HTMLElement {
   constructor() {
     super();
@@ -410,10 +609,11 @@ class TrueTempCard extends HTMLElement {
       lowMax = values[Math.floor(values.length * 0.25)];
       highMin = values[Math.floor(values.length * 0.75)];
     }
-    // Absolute (not day-relative) colour scale so a given price always reads
-    // the same regardless of that day's own spread: blue near 0 through
-    // green/yellow/red up to purple around 3 (currency/kWh).
-    const priceColor = (v) => this._priceColor(v);
+    // Recorder-backed percentile scale (P1..P90 main ramp, P98+ purple),
+    // falling back to the forecast window's own min..max if history is absent.
+    const priceEntity = (attrs.source_entities || {}).price;
+    const ref = readPriceRef(this, this._hass, priceEntity, Date.now());
+    const priceColor = priceScale(min, max, ref);
 
     const width = 600;
     const height = 90;
@@ -448,35 +648,15 @@ class TrueTempCard extends HTMLElement {
         <svg viewBox="0 0 ${width} ${height}" preserveAspectRatio="none">${bars}${nowLine}</svg>
       </div>
       <div class="co-pg-legend">
-        <span class="co-pg-swatch" style="background:${priceColor(lowMax / 2)}"></span>${this._esc(t.legendPriceLow)} (&lt; ${this._esc(this._num(lowMax, 2))})
+        <span class="co-pg-swatch" style="background:${priceColor((Math.min(min, lowMax) + lowMax) / 2)}"></span>${this._esc(t.legendPriceLow)} (&lt; ${this._esc(this._num(lowMax, 2))})
         <span class="co-pg-swatch" style="background:${priceColor((lowMax + highMin) / 2)}"></span>${this._esc(t.legendPriceMid)} (${this._esc(this._num(lowMax, 2))}–${this._esc(this._num(highMin, 2))})
-        <span class="co-pg-swatch" style="background:${priceColor(Math.max(highMin, (highMin + 3) / 2))}"></span>${this._esc(t.legendPriceHigh)} (&ge; ${this._esc(this._num(highMin, 2))})
+        <span class="co-pg-swatch" style="background:${priceColor((highMin + Math.max(highMin, max)) / 2)}"></span>${this._esc(t.legendPriceHigh)} (&ge; ${this._esc(this._num(highMin, 2))})
       </div>`;
   }
 
-  // Continuous colour scale for the price graph: blue at 0 -> green -> yellow
-  // -> red -> purple at ~3 (currency/kWh), interpolated linearly per segment.
-  _priceColor(v) {
-    const stops = [
-      [0, [33, 150, 243]], // blue
-      [0.75, [76, 175, 80]], // green
-      [1.5, [255, 235, 59]], // yellow
-      [2.25, [244, 67, 54]], // red
-      [3, [156, 39, 176]], // purple
-    ];
-    const clamped = Math.min(Math.max(Number(v) || 0, 0), 3);
-    for (let i = 0; i < stops.length - 1; i++) {
-      const [v0, c0] = stops[i];
-      const [v1, c1] = stops[i + 1];
-      if (clamped <= v1) {
-        const f = (clamped - v0) / (v1 - v0);
-        const r = Math.round(c0[0] + (c1[0] - c0[0]) * f);
-        const g = Math.round(c0[1] + (c1[1] - c0[1]) * f);
-        const b = Math.round(c0[2] + (c1[2] - c0[2]) * f);
-        return `rgb(${r},${g},${b})`;
-      }
-    }
-    return `rgb(${stops[stops.length - 1][1].join(",")})`;
+  refresh() {
+    this._lastWatched = null;
+    this._render();
   }
 
   _render() {
