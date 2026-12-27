@@ -146,6 +146,7 @@ def advance(
     margin_c: float = 1.5,
     coldest_c: float | None = None,
     minimum_c: float | None = None,
+    detect_excluded: bool = False,
 ) -> ExcessHeatState:
     """Advance timers on every refresh; use a 15-minute observed rise window.
 
@@ -206,7 +207,7 @@ def advance(
     if state.source:
         return replace(state, samples=((now_s, indoor_c),))
 
-    if candidate is None:
+    if detect_excluded or candidate is None:
         if state.fast_rise:
             holdoff = max(holdoff, now_s + max(0.0, rise_hours) * 3600)
         return ExcessHeatState(holdoff_until_s=holdoff, target_c=target_c, sensors=sensors)

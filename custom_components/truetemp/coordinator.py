@@ -3218,10 +3218,16 @@ class TrueTempCoordinator(DataUpdateCoordinator[HeuristicResult]):
             not self.is_active
             or self.heating_pause.learning_frozen(now)
             or preview.heating_hard_limit_engaged
-            or preview.precharge_active or preview.price_catchup_c < 0
-            or preview.weather_preramp_active
             or self.vacation_result.phase in VACATION_ACTIVE_PHASES
             or self._manual_target_adjustment_c
+        )
+        # Deliberate pre-heating signals only block starting a new pause; they
+        # must not release an already-active excess-heat pause (where the pump
+        # is paused rather than pre-heating).
+        detect_excluded = bool(
+            preview.precharge_active
+            or preview.price_catchup_c < 0
+            or preview.weather_preramp_active
             or self._price_recovery_adjustment_c < 0
         )
         prev_excess = self.excess_heat_state
@@ -3233,6 +3239,7 @@ class TrueTempCoordinator(DataUpdateCoordinator[HeuristicResult]):
             fireplace_enabled=self.excess_heat_enabled,
             solar_enabled=self.solar_input_enabled and preview.cloud_data_available,
             solar_gain_c=solar_gain, solar_falling=falling, excluded=excluded,
+            detect_excluded=detect_excluded,
             rise_hours=self._lag_result().rise_hours,
             margin_c=float(_entry_value(
                 self.entry, CONF_EXCESS_HEAT_MARGIN_C, DEFAULT_EXCESS_HEAT_MARGIN_C,

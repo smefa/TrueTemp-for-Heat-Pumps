@@ -81,6 +81,30 @@ def test_pause_releases_on_invalid_inputs_or_control_change(overrides):
     assert state.learning_frozen(60 * 60)
 
 
+def test_detect_excluded_blocks_trigger_without_releasing_active_pause():
+    # Blocks starting a new pause and resets pre-trigger timers.
+    blocked = slow(detect_excluded=True)
+    assert not blocked.source and blocked.slow_since_s is None
+
+    # Clears fast_rise with learning holdoff when pre-heating begins.
+    fast = tick(heat.ExcessHeatState(), 0, 21.5)
+    fast = tick(fast, 15, 22.5)
+    assert fast.fast_rise and not fast.source
+    cleared = tick(fast, 20, 23.0, detect_excluded=True)
+    assert not cleared.fast_rise and not cleared.source
+    assert cleared.learning_frozen(20 * 60)
+
+    # Does not release an already-active pause while room stays warm.
+    active = slow()
+    assert active.source == "fireplace"
+    kept = tick(active, 60, indoor=22.7, detect_excluded=True)
+    assert kept.source == "fireplace"
+    # Normal cooling release still works even while detect_excluded is True.
+    released = tick(kept, 75, indoor=22.0, detect_excluded=True)
+    assert released.source is None
+    assert released.learning_frozen(75 * 60)
+
+
 def test_gap_resets_evidence_and_releases_active_pause():
     assert not tick(slow(), 90).source
     state = tick(heat.ExcessHeatState(), 0)
