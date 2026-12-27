@@ -556,7 +556,7 @@ start and active pauses release immediately if the coldest configured room is
 at or below `comfort_min_c`):
 
 - Slow: at least 1.5 °C above target continuously for 45 minutes. The margin is
-  adjustable under Sun, wind, heat and price (1–4 °C).
+  adjustable under Sun, wind, heat and price (0.6–4 °C).
 - Fast: rising at least 1 °C/hour and at least 1 °C above target continuously
   for 15 minutes. A fast rise freezes learning immediately, even below target.
 
@@ -578,7 +578,8 @@ keeps its release rule. These labels describe control reasons, not proof of a fi
 
 A fireplace pause releases at target +0.5 °C (on the configured aggregated
 indoor temperature). A solar pause releases at target
-+1 °C while the live solar signal or next-hour forecast is falling, or whenever
++1 °C (capped at 0.1 °C below the configured slow-trigger margin) while the live
+solar signal or next-hour forecast is falling, or whenever
 modelled gain disappears (at most 0.05 °C), the solar forecast becomes unavailable,
 or Solar is disabled. Solar also releases unconditionally at target +0.5 °C so
 a sunny forecast cannot keep heating paused after the rooms cool.

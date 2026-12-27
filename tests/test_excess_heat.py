@@ -159,6 +159,18 @@ def test_slow_margin_is_configurable():
     assert not slow(margin_c=2.0).source
 
 
+def test_low_slow_margin_does_not_immediately_release_on_falling_solar():
+    kw = dict(fireplace_enabled=False, solar_enabled=True, solar_gain_c=0.5, margin_c=0.6)
+    state = slow(indoor=22.1, solar_falling=True, **kw)  # target 21.5 + 0.6
+    assert state.source == "solar"
+    # Stays paused at trigger margin even while solar is falling.
+    state = tick(state, 60, indoor=22.1, solar_falling=True, **kw)
+    assert state.source == "solar"
+    # Releases once indoor drops to target + 0.5.
+    state = tick(state, 75, indoor=22.0, solar_falling=True, **kw)
+    assert not state.source
+
+
 def test_coldest_room_floor_blocks_start_and_releases_active_pause():
     # Coldest room at/below floor prevents triggering even when aggregate is hot.
     blocked = slow(indoor=24.0, coldest_c=18.0, minimum_c=18.0)

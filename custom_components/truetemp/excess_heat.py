@@ -191,7 +191,7 @@ def advance(
         ))
         or (state.source == "solar" and (
             not solar_present or indoor_c <= target_c + 0.5
-            or (solar_falling and indoor_c <= target_c + 1.0)
+            or (solar_falling and indoor_c <= target_c + min(1.0, margin_c - 0.1))
         ))
     ))
     holdoff = state.holdoff_until_s

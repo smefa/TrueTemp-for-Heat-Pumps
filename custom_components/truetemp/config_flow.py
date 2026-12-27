@@ -732,7 +732,7 @@ class TrueTempOptionsFlow(config_entries.OptionsFlow):
                             CONF_EXCESS_HEAT_MARGIN_C, DEFAULT_EXCESS_HEAT_MARGIN_C,
                         ),
                     ): selector.NumberSelector(selector.NumberSelectorConfig(
-                        min=1.0, max=4.0, step=0.1, unit_of_measurement="°C",
+                        min=0.6, max=4.0, step=0.1, unit_of_measurement="°C",
                         mode=selector.NumberSelectorMode.BOX,
                     )),
                     vol.Required(
