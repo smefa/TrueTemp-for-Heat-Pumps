@@ -1828,6 +1828,19 @@ class TrueTempCoordinator(DataUpdateCoordinator[HeuristicResult]):
         self._problems.resolved("price", "Price entity %s is available again", entity_id)
         return value, True
 
+    def _read_price_unit(self) -> str | None:
+        """Unit of measurement of the configured price sensor, or None."""
+        entity_id = _entry_value(self.entry, CONF_NORDPOOL_PRICE_ENTITY, None)
+        if not entity_id:
+            return None
+        state = self.hass.states.get(entity_id)
+        if not _state_is_usable(state):
+            return None
+        unit = state.attributes.get("unit_of_measurement")
+        if not isinstance(unit, str):
+            return None
+        return unit.strip() or None
+
     def _read_price_entries(self) -> list[tuple[datetime, float]]:
         """Parse the price sensor's `raw_today`/`raw_tomorrow` attributes (the
         well-known Nordpool shape: lists of {start, end, value}) into
@@ -2566,17 +2579,40 @@ class TrueTempCoordinator(DataUpdateCoordinator[HeuristicResult]):
         seasonal_ref_price_c: float | None = None
         if today_band is not None:
             today_spread, today_median = today_band
+            prev_unit = self.price_spread_history.unit
+            price_unit = self._read_price_unit()
             updated_history = update_price_spread_history(
                 self.price_spread_history,
                 dt_util.now().date().isoformat(),
                 today_spread,
                 today_median,
+                unit=price_unit,
             )
             # `update_price_spread_history` returns the SAME object (not an
             # equal one) when neither today's spread nor its median moved, so
             # this identity check is what keeps a quiet day from scheduling a
             # write every single cycle.
             if updated_history is not self.price_spread_history:
+                if (
+                    prev_unit is not None
+                    and price_unit is not None
+                    and prev_unit != price_unit
+                ):
+                    if self.price_significance_floor_c > 0.0:
+                        _LOGGER.warning(
+                            "Price unit changed (%s -> %s); reset 30-day price spread "
+                            "history, but manual price_significance_floor (%s) was left "
+                            "unchanged — review it in options",
+                            prev_unit,
+                            price_unit,
+                            self.price_significance_floor_c,
+                        )
+                    else:
+                        _LOGGER.info(
+                            "Price unit changed (%s -> %s); reset 30-day price spread history",
+                            prev_unit,
+                            price_unit,
+                        )
                 self.price_spread_history = updated_history
                 self._schedule_state_save()
             price_significance_factor, seasonal_reference_spread_c = price_significance(

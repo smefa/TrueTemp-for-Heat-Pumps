@@ -160,13 +160,14 @@ zero.
 compensation is on adds the room's warmth (indoor minus target) to the current
 day, so pauses, price braking, pre-ramps, sun and the off-mode preview are left
 out. It also waits until the outdoor bands the learned offset is blended from
-have at least 100 measured samples each (the ✓ in the card's table), so a band
-still settling is not mistaken for a daily rhythm. When the next day starts, the finished day is used only if at least 20
+are mostly learned: bands with at least 100 measured samples (the ✓ in the
+card's table) must carry at least half of the blend, so a band still settling
+is not mistaken for a daily rhythm. When the next day starts, the finished day is used only if at least 20
 hours have two or more samples. Each hour's warmth minus the day's mean warmth
-is added to that day's table at a gain of 0.2, so a single odd day moves it
+is added to that day's table at a gain of 0.3, so a single odd day moves it
 little and a habit builds up over a week or two. The table then gets centred
 (it adds nothing over a whole day, so it cannot fight the learner's level) and
-capped at ±1.0 °C per slot. Nothing fades: a pattern that goes away is walked
+capped at ±1.5 °C per slot. Nothing fades: a pattern that goes away is walked
 back by the errors it causes. Until the weekend has a day of its own, it uses
 the weekday table.
 

@@ -231,15 +231,17 @@ def _bins(samples):
     return tuple(replace(learner.OutdoorBin(), samples=n) for n in samples)
 
 
-def test_pattern_learns_only_where_both_blended_bands_are_learned():
+def test_pattern_learns_where_learned_bands_carry_half_the_blend():
     done = learner.BAND_LEARNED_SAMPLES
     bins = _bins([0, 0, done - 7, done, done, done, done, done])
     # 2.5 °C is the centre of 0..5: only that band is read.
     assert learner.bands_learned_at(bins, 2.5)
     # -1 °C blends 0..5 with -5..0; both learned.
     assert learner.bands_learned_at(bins, -1.0)
-    # -4 °C blends -5..0 with -10..-5, which is not learned yet.
-    assert not learner.bands_learned_at(bins, -4.0)
+    # -4 °C is 70% on -5..0 (learned) and 30% on -10..-5: nearer band wins.
+    assert learner.bands_learned_at(bins, -4.0)
+    # -6 °C is 70% on -10..-5, which is not learned yet.
+    assert not learner.bands_learned_at(bins, -6.0)
     assert not learner.bands_learned_at(bins, -7.5)
 
 

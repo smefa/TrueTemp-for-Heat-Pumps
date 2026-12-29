@@ -197,6 +197,7 @@ def serialize(
             "current_date": price_spread_history.current_date,
             "current_date_max_spread_c": price_spread_history.current_date_max_spread_c,
             "current_date_median_c": price_spread_history.current_date_median_c,
+            "unit": price_spread_history.unit,
         }
     return payload
 
@@ -248,6 +249,11 @@ def _parse_price_spread_history(raw: Any) -> PriceSpreadHistory | None:
         current_date = raw.get("current_date")
         if current_date is not None and not isinstance(current_date, str):
             raise TypeError("current_date is not a string")
+        unit = raw.get("unit")
+        if unit is not None and not isinstance(unit, str):
+            raise TypeError("unit is not a string")
+        if isinstance(unit, str):
+            unit = unit.strip() or None
         current_date_max_spread_c = float(raw.get("current_date_max_spread_c", 0.0))
         current_date_median_c = float(raw.get("current_date_median_c", 0.0))
         if not math.isfinite(current_date_max_spread_c) or current_date_max_spread_c < 0:
@@ -262,6 +268,7 @@ def _parse_price_spread_history(raw: Any) -> PriceSpreadHistory | None:
         current_date=current_date,
         current_date_max_spread_c=current_date_max_spread_c,
         current_date_median_c=current_date_median_c,
+        unit=unit,
     )
 
 
