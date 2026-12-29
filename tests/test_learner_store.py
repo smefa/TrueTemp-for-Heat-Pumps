@@ -92,6 +92,7 @@ def populated_price_spread_history() -> "heuristic.PriceSpreadHistory":
         current_date="2026-08-16",
         current_date_max_spread_c=0.42,
         current_date_median_c=0.31,
+        unit="SEK/kWh",
     )
 
 
@@ -532,6 +533,7 @@ class TestPriceSpreadHistoryIsExpendable:
                 current_date_median_c=float("nan")
             ),
             lambda p: p["price_spread_history"].update(current_date=123),
+            lambda p: p["price_spread_history"].update(unit=123),
         ],
     )
     def test_bad_history_keeps_the_table(self, mutate):
@@ -544,6 +546,27 @@ class TestPriceSpreadHistoryIsExpendable:
         state, _, price_history = restored
         assert state.total_samples == 421
         assert price_history == heuristic.initial_price_spread_history()
+
+    def test_legacy_history_without_unit_key_deserializes_cleanly(self):
+        payload = store.serialize(
+            populated_state(), populated_lag(), populated_price_spread_history()
+        )
+        del payload["price_spread_history"]["unit"]
+        restored = store.deserialize(payload)
+        assert restored is not None
+        _, _, price_history = restored
+        assert price_history.unit is None
+        assert len(price_history.daily_spreads_c) == 12
+
+    def test_blank_unit_normalizes_to_none(self):
+        payload = store.serialize(
+            populated_state(), populated_lag(), populated_price_spread_history()
+        )
+        payload["price_spread_history"]["unit"] = "   "
+        restored = store.deserialize(payload)
+        assert restored is not None
+        _, _, price_history = restored
+        assert price_history.unit is None
 
     def test_oversized_history_is_truncated_to_the_newest(self):
         long_history = heuristic.PriceSpreadHistory(

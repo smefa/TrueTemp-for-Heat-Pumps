@@ -596,6 +596,7 @@ class PriceSpreadHistory:
     current_date: str | None = None
     current_date_max_spread_c: float = 0.0
     current_date_median_c: float = 0.0
+    unit: str | None = None
 
 
 def initial_price_spread_history() -> PriceSpreadHistory:
@@ -610,6 +611,7 @@ def update_price_spread_history(
     local_date: str,
     today_spread_c: float,
     today_median_c: float,
+    unit: str | None = None,
 ) -> PriceSpreadHistory:
     """Advance the rolling history by one cycle's observation.
 
@@ -618,6 +620,14 @@ def update_price_spread_history(
     working out what "today" means in the house's own timezone is the
     coordinator's job, not this function's — the same division of labour
     `HeuristicInputs.price_forecast`'s hours-from-now floats already use.
+
+    `unit` is the price sensor's `unit_of_measurement` (e.g. "SEK/kWh",
+    "öre/kWh", "EUR/MWh"). When both the stored history and the incoming
+    observation carry non-empty units that differ, the rolling history resets
+    to cold-start on `local_date` so old-unit figures are never compared
+    against new-unit prices. A missing `unit` (or an upgraded history whose
+    stored `unit` is None) does not reset; an existing history with `unit=None`
+    simply adopts the first non-empty unit it sees.
 
     Safe to call every cycle rather than once a day. A same-date call folds
     `today_spread_c` into the running max but simply OVERWRITES
@@ -629,11 +639,27 @@ def update_price_spread_history(
     to the stored `current_date` rather than requiring the caller to know when
     midnight passed.
     """
+    clean_unit = unit.strip() or None if isinstance(unit, str) else None
+    if (
+        history.unit is not None
+        and clean_unit is not None
+        and history.unit != clean_unit
+    ):
+        return PriceSpreadHistory(
+            daily_spreads_c=(),
+            daily_medians_c=(),
+            current_date=local_date,
+            current_date_max_spread_c=today_spread_c,
+            current_date_median_c=today_median_c,
+            unit=clean_unit,
+        )
+    effective_unit = clean_unit if clean_unit is not None else history.unit
     if history.current_date == local_date:
         max_spread_c = max(today_spread_c, history.current_date_max_spread_c)
         if (
             max_spread_c == history.current_date_max_spread_c
             and today_median_c == history.current_date_median_c
+            and effective_unit == history.unit
         ):
             return history
         return PriceSpreadHistory(
@@ -642,6 +668,7 @@ def update_price_spread_history(
             current_date=local_date,
             current_date_max_spread_c=max_spread_c,
             current_date_median_c=today_median_c,
+            unit=effective_unit,
         )
     # Either the very first observation ever (current_date is None, nothing to
     # bank) or a genuine date rollover (bank yesterday's completed values).
@@ -660,6 +687,7 @@ def update_price_spread_history(
         current_date=local_date,
         current_date_max_spread_c=today_spread_c,
         current_date_median_c=today_median_c,
+        unit=effective_unit,
     )
 
 

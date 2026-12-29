@@ -916,15 +916,18 @@ BAND_LEARNED_SAMPLES = 100
 
 
 def bands_learned_at(bins: tuple[OutdoorBin, ...], outdoor_c: float) -> bool:
-    """Whether every band the offset is blended from here is learned.
+    """Whether the learned bands carry most of the blend here.
 
-    Seeded, reset or interpolated values don't count: only measured samples.
+    The nearer band decides: learned bands must hold at least half of the blend
+    weight. Seeded, reset or interpolated values don't count: only measured
+    samples.
     """
-    return all(
-        bins[i].samples >= BAND_LEARNED_SAMPLES
+    learned_weight = sum(
+        a
         for i, a in blend_weights(outdoor_c)
-        if a > 0.0
+        if bins[i].samples >= BAND_LEARNED_SAMPLES
     )
+    return learned_weight >= 0.5
 
 
 def local_offset_at(bins: tuple[OutdoorBin, ...], outdoor_c: float) -> float:

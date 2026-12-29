@@ -68,7 +68,9 @@ from .log_once import ProblemLog
 from .excess_heat import (
     ExcessHeatState,
     advance as advance_excess_heat,
+    from_dict as excess_heat_from_dict,
     source_lost as excess_heat_source_lost,
+    to_dict as excess_heat_to_dict,
 )
 from .heating_pause import (
     HeatingPause,
@@ -1826,6 +1828,19 @@ class TrueTempCoordinator(DataUpdateCoordinator[HeuristicResult]):
         self._problems.resolved("price", "Price entity %s is available again", entity_id)
         return value, True
 
+    def _read_price_unit(self) -> str | None:
+        """Unit of measurement of the configured price sensor, or None."""
+        entity_id = _entry_value(self.entry, CONF_NORDPOOL_PRICE_ENTITY, None)
+        if not entity_id:
+            return None
+        state = self.hass.states.get(entity_id)
+        if not _state_is_usable(state):
+            return None
+        unit = state.attributes.get("unit_of_measurement")
+        if not isinstance(unit, str):
+            return None
+        return unit.strip() or None
+
     def _read_price_entries(self) -> list[tuple[datetime, float]]:
         """Parse the price sensor's `raw_today`/`raw_tomorrow` attributes (the
         well-known Nordpool shape: lists of {start, end, value}) into
@@ -2157,6 +2172,13 @@ class TrueTempCoordinator(DataUpdateCoordinator[HeuristicResult]):
         payload["daily_pattern"] = daily_pattern_to_dict(
             daily_pattern if daily_pattern is not None else self.daily_pattern_state
         )
+        excess_heat_payload = excess_heat_to_dict(
+            self.excess_heat_state,
+            now_s=time.monotonic(),
+            wall_s=dt_util.utcnow().timestamp(),
+        )
+        if excess_heat_payload is not None:
+            payload["excess_heat"] = excess_heat_payload
         return payload
 
     def _schedule_state_save(self) -> None:
@@ -2189,6 +2211,13 @@ class TrueTempCoordinator(DataUpdateCoordinator[HeuristicResult]):
         )
         if pattern is not None:
             self.daily_pattern_state = pattern
+        excess_heat = excess_heat_from_dict(
+            stored.get("excess_heat") if isinstance(stored, dict) else None,
+            now_s=time.monotonic(),
+            wall_s=dt_util.utcnow().timestamp(),
+        )
+        if excess_heat is not None:
+            self.excess_heat_state = excess_heat
         reference = outdoor_reference_from(stored)
         if (
             reference is not None
@@ -2550,17 +2579,40 @@ class TrueTempCoordinator(DataUpdateCoordinator[HeuristicResult]):
         seasonal_ref_price_c: float | None = None
         if today_band is not None:
             today_spread, today_median = today_band
+            prev_unit = self.price_spread_history.unit
+            price_unit = self._read_price_unit()
             updated_history = update_price_spread_history(
                 self.price_spread_history,
                 dt_util.now().date().isoformat(),
                 today_spread,
                 today_median,
+                unit=price_unit,
             )
             # `update_price_spread_history` returns the SAME object (not an
             # equal one) when neither today's spread nor its median moved, so
             # this identity check is what keeps a quiet day from scheduling a
             # write every single cycle.
             if updated_history is not self.price_spread_history:
+                if (
+                    prev_unit is not None
+                    and price_unit is not None
+                    and prev_unit != price_unit
+                ):
+                    if self.price_significance_floor_c > 0.0:
+                        _LOGGER.warning(
+                            "Price unit changed (%s -> %s); reset 30-day price spread "
+                            "history, but manual price_significance_floor (%s) was left "
+                            "unchanged — review it in options",
+                            prev_unit,
+                            price_unit,
+                            self.price_significance_floor_c,
+                        )
+                    else:
+                        _LOGGER.info(
+                            "Price unit changed (%s -> %s); reset 30-day price spread history",
+                            prev_unit,
+                            price_unit,
+                        )
                 self.price_spread_history = updated_history
                 self._schedule_state_save()
             price_significance_factor, seasonal_reference_spread_c = price_significance(
@@ -3202,25 +3254,40 @@ class TrueTempCoordinator(DataUpdateCoordinator[HeuristicResult]):
             not self.is_active
             or self.heating_pause.learning_frozen(now)
             or preview.heating_hard_limit_engaged
-            or preview.precharge_active or preview.price_catchup_c < 0
-            or preview.weather_preramp_active
             or self.vacation_result.phase in VACATION_ACTIVE_PHASES
             or self._manual_target_adjustment_c
+        )
+        # Deliberate pre-heating signals only block starting a new pause; they
+        # must not release an already-active excess-heat pause (where the pump
+        # is paused rather than pre-heating).
+        detect_excluded = bool(
+            preview.precharge_active
+            or preview.price_catchup_c < 0
+            or preview.weather_preramp_active
             or self._price_recovery_adjustment_c < 0
         )
+        prev_excess = self.excess_heat_state
         self.excess_heat_state = advance_excess_heat(
             self.excess_heat_state, now_s=now,
-            indoor_c=min(self.indoor_sensor_readings.values(), default=None),
+            indoor_c=preview.indoor_temp_c,
             target_c=self._effective_target_c, sensors=contributing,
             available=ready and preview.indoor_data_available,
             fireplace_enabled=self.excess_heat_enabled,
             solar_enabled=self.solar_input_enabled and preview.cloud_data_available,
             solar_gain_c=solar_gain, solar_falling=falling, excluded=excluded,
+            detect_excluded=detect_excluded,
             rise_hours=self._lag_result().rise_hours,
             margin_c=float(_entry_value(
                 self.entry, CONF_EXCESS_HEAT_MARGIN_C, DEFAULT_EXCESS_HEAT_MARGIN_C,
             )),
+            coldest_c=min(self.indoor_sensor_readings.values(), default=None),
+            minimum_c=self.comfort_min_c,
         )
+        if (
+            self.excess_heat_state.source != prev_excess.source
+            or self.excess_heat_state.holdoff_until_s > prev_excess.holdoff_until_s
+        ):
+            self._schedule_state_save()
         if self.excess_heat_state.holdoff_until_s > now:
             self.learner_state = replace(
                 self.learner_state,
@@ -3464,6 +3531,31 @@ class TrueTempCoordinator(DataUpdateCoordinator[HeuristicResult]):
         elif value < lo:
             value = math.ceil(lo)
         return value
+
+    def compensated_outdoor_value(
+        self, result: HeuristicResult, *, active: bool | None = None
+    ) -> float:
+        """Compute the effective compensated outdoor temperature.
+
+        In `outdoor_spoof` mode this is `result.compensated_outdoor_temp_c`
+        (or `result.raw_outdoor_temp_c` while inactive).
+
+        In `heat_curve_offset` mode the pump receives a clamped whole-number
+        curve offset rather than a spoofed outdoor reading directly. Deriving
+        the compensated outdoor temperature from that clamped offset
+        (`raw + offset` when inverted, `raw - offset` otherwise) keeps the
+        diagnostic sensor and status attributes aligned with what the pump
+        actually sees, even when the heuristic targets `OUTPUT_SANITY_MAX_C`
+        (e.g., 25 °C during an excess-heat pause) beyond the dial's bounds.
+        """
+        is_active = self.is_active if active is None else active
+        if not is_active:
+            return result.raw_outdoor_temp_c
+        if self.output_mode == OUTPUT_MODE_HEAT_CURVE_OFFSET:
+            offset = self.heat_curve_offset_value(result, active=True)
+            delta = offset if self.heat_curve_offset_invert else -offset
+            return round(result.raw_outdoor_temp_c + delta, 2)
+        return result.compensated_outdoor_temp_c
 
     async def _async_push_heat_curve_offset(self, result: HeuristicResult) -> None:
         """Push a delta to the pump's own heat-curve-offset parameter instead

@@ -160,13 +160,14 @@ zero.
 compensation is on adds the room's warmth (indoor minus target) to the current
 day, so pauses, price braking, pre-ramps, sun and the off-mode preview are left
 out. It also waits until the outdoor bands the learned offset is blended from
-have at least 100 measured samples each (the ✓ in the card's table), so a band
-still settling is not mistaken for a daily rhythm. When the next day starts, the finished day is used only if at least 20
+are mostly learned: bands with at least 100 measured samples (the ✓ in the
+card's table) must carry at least half of the blend, so a band still settling
+is not mistaken for a daily rhythm. When the next day starts, the finished day is used only if at least 20
 hours have two or more samples. Each hour's warmth minus the day's mean warmth
-is added to that day's table at a gain of 0.2, so a single odd day moves it
+is added to that day's table at a gain of 0.3, so a single odd day moves it
 little and a habit builds up over a week or two. The table then gets centred
 (it adds nothing over a whole day, so it cannot fight the learner's level) and
-capped at ±1.0 °C per slot. Nothing fades: a pattern that goes away is walked
+capped at ±1.5 °C per slot. Nothing fades: a pattern that goes away is walked
 back by the errors it causes. Until the weekend has a day of its own, it uses
 the weekday table.
 
@@ -550,11 +551,13 @@ guarantee a full stop. This does not control hot water. The status attribute
 The **Fireplace / excess heat** setting under **Settings > Sun, wind, heat and price**
 is off by default. The existing
 **Solar** setting also enables solar pauses, with no separate solar-pause switch.
-Both use the same measured triggers, using the **coldest** configured indoor
-sensor regardless of the normal aggregation setting:
+Both use the same measured triggers on the configured aggregated indoor
+temperature, with a coldest-room safety floor at `comfort_min_c` (pauses cannot
+start and active pauses release immediately if the coldest configured room is
+at or below `comfort_min_c`):
 
 - Slow: at least 1.5 °C above target continuously for 45 minutes. The margin is
-  adjustable under Sun, wind, heat and price (1–4 °C).
+  adjustable under Sun, wind, heat and price (0.6–4 °C).
 - Fast: rising at least 1 °C/hour and at least 1 °C above target continuously
   for 15 minutes. A fast rise freezes learning immediately, even below target.
 
@@ -564,7 +567,9 @@ reading per minute. Gaps over 20 minutes reset evidence. Every configured
 sensor must be available and fresh; the configured indoor maximum age applies,
 with a four-hour fallback when that check is disabled. A flat but reporting
 sensor remains valid. Sensor composition or target changes reset evidence and
-release a pause. Pauses are not restored after restart.
+release a pause. Active pauses are persisted and restored across short restarts
+(up to 20 minutes) along with any remaining learning holdoff; pre-trigger
+timers and rate samples are not persisted.
 
 Solar eligibility requires enabled Solar, an available cloud forecast and at
 least 0.3 °C of current modelled solar gain. This lower threshold replaces the
@@ -572,11 +577,15 @@ unvalidated 2 °C proposal, which missed morning warmth in the reporter's log.
 Solar gets priority when both sources qualify; the source which starts a pause
 keeps its release rule. These labels describe control reasons, not proof of a fire.
 
-A fireplace pause releases at target +0.5 °C. A solar pause releases at target
-+1 °C while the live solar signal or next-hour forecast is falling, or whenever
+A fireplace pause releases at target +0.5 °C (on the configured aggregated
+indoor temperature). A solar pause releases at target
++1 °C (capped at 0.1 °C below the configured slow-trigger margin) while the live
+solar signal or next-hour forecast is falling, or whenever
 modelled gain disappears (at most 0.05 °C), the solar forecast becomes unavailable,
 or Solar is disabled. Solar also releases unconditionally at target +0.5 °C so
 a sunny forecast cannot keep heating paused after the rooms cool.
+Either pause also releases immediately if the coldest configured room reaches
+or drops below `comfort_min_c`.
 Disabling the fireplace setting releases its pause.
 Missing or stale indoor data also releases immediately. The pause output is
 applied without a ramp and is separate from the summer cutoff's hysteresis.

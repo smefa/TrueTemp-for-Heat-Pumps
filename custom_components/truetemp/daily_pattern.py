@@ -70,9 +70,9 @@ from dataclasses import dataclass, replace
 HOURS = 24
 
 # Fraction of a day's error shape added to its table.
-GAIN = 0.2
+GAIN = 0.3
 # Largest offset a slot may hold, either way.
-CAP_C = 1.0
+CAP_C = 1.5
 # A day is used only with this many hours covered...
 MIN_DAY_HOURS = 20
 # ...each with at least this many samples.

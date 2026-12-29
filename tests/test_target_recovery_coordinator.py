@@ -275,14 +275,21 @@ def test_fast_heat_freezes_same_learning_tick_and_preserves_table(coordinator):
     assert instance.learner_state.holdoff_until_s > clock[0]
 
 
-def test_coldest_room_and_partial_sensor_failure_prevent_pause(coordinator):
+def test_aggregated_trigger_coldest_floor_and_partial_sensor_failure(coordinator):
     instance, clock, _ = coordinator
     prepare_room(instance, count=2)
-    for _ in range(5):
+    # Aggregated indoor (23.0) triggers fireplace even when one room stays at target (21.0),
+    # because the coldest room is above comfort_min_c (18.0).
+    for _ in range(4):
         instance.indoor_sensor_readings = {"hot": 25.0, "cold": 21.0}
         instance.refresh(indoor_temp_c=23.0, indoor_contributing=frozenset({"hot", "cold"}))
         clock[0] += 900
+    assert instance.excess_heat_state.source == "fireplace"
+    # Coldest room hitting comfort_min_c releases immediately even while aggregate stays hot.
+    instance.indoor_sensor_readings = {"hot": 28.0, "cold": 18.0}
+    instance.refresh(indoor_temp_c=23.0, indoor_contributing=frozenset({"hot", "cold"}))
     assert not instance.excess_heat_state.source
+    # Missing one configured sensor still prevents triggering.
     for _ in range(5):
         instance.indoor_sensor_readings = {"hot": 25.0}
         instance.refresh(indoor_temp_c=25.0, indoor_contributing=frozenset({"hot"}))
@@ -349,6 +356,7 @@ def test_current_cycle_deliberate_heat_cannot_trigger(coordinator, deliberate):
     instance._effective_target_c = 21.0
     instance.indoor_sensor_readings = {"room": 24.0}
     values = dict(
+        indoor_temp_c=24.0,
         solar_effect=0.0, cloud_data_available=False,
         indoor_data_available=True, heating_hard_limit_engaged=False,
         precharge_active=False, price_catchup_c=0.0, weather_preramp_active=False,
@@ -359,6 +367,47 @@ def test_current_cycle_deliberate_heat_cannot_trigger(coordinator, deliberate):
         clock[0] += 900
     assert not instance.excess_heat_state.source
     assert not instance.excess_heat_state.slow_since_s
+
+
+@pytest.mark.parametrize("deliberate", [
+    {"precharge_active": True}, {"price_catchup_c": -1.0},
+    {"weather_preramp_active": True}, {"_price_recovery_adjustment_c": -1.0},
+])
+def test_deliberate_heat_preview_does_not_release_active_excess_heat_pause(coordinator, deliberate):
+    instance, clock, _ = coordinator
+    prepare_room(instance)
+    instance._effective_target_c = 21.0
+    instance.indoor_sensor_readings = {"room": 23.0}
+    base = dict(
+        indoor_temp_c=23.0,
+        solar_effect=0.0, cloud_data_available=False,
+        indoor_data_available=True, heating_hard_limit_engaged=False,
+        precharge_active=False, price_catchup_c=0.0, weather_preramp_active=False,
+    )
+    # Trigger fireplace pause cleanly (4 ticks x 15 min = 45 min).
+    for _ in range(4):
+        instance._advance_excess_heat(SimpleNamespace(**base), frozenset({"room"}))
+        clock[0] += 900
+    assert instance.excess_heat_state.source == "fireplace"
+
+    # Deliberate pre-heating in preview must not release the active pause
+    # while the house is still +1.2 C above target.
+    instance.indoor_sensor_readings = {"room": 22.2}
+    with_deliberate = dict(base, indoor_temp_c=22.2)
+    for key, val in deliberate.items():
+        if key.startswith("_"):
+            setattr(instance, key, val)
+        else:
+            with_deliberate[key] = val
+    instance._advance_excess_heat(SimpleNamespace(**with_deliberate), frozenset({"room"}))
+    assert instance.excess_heat_state.source == "fireplace"
+
+    # Once room cools to target + 0.5, pause releases normally.
+    clock[0] += 900
+    instance.indoor_sensor_readings = {"room": 21.5}
+    cooled = dict(with_deliberate, indoor_temp_c=21.5)
+    instance._advance_excess_heat(SimpleNamespace(**cooled), frozenset({"room"}))
+    assert instance.excess_heat_state.source is None
 
 
 @pytest.mark.parametrize("phase", vacation.ACTIVE_PHASES)

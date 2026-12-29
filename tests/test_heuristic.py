@@ -1368,6 +1368,62 @@ class TestPriceSpreadHistoryRollover:
             float(heuristic.PRICE_SPREAD_HISTORY_DAYS)
         )
 
+    def test_unit_change_resets_history_to_cold_start(self):
+        history = heuristic.initial_price_spread_history()
+        for day in range(6):
+            history = heuristic.update_price_spread_history(
+                history, f"2026-08-0{day + 1}", 0.5, 0.8, unit="SEK/kWh"
+            )
+        assert len(history.daily_spreads_c) == 5
+        assert history.unit == "SEK/kWh"
+
+        switched = heuristic.update_price_spread_history(
+            history, "2026-08-06", 50.0, 80.0, unit="öre/kWh"
+        )
+        assert switched.daily_spreads_c == ()
+        assert switched.daily_medians_c == ()
+        assert switched.current_date == "2026-08-06"
+        assert switched.current_date_max_spread_c == pytest.approx(50.0)
+        assert switched.current_date_median_c == pytest.approx(80.0)
+        assert switched.unit == "öre/kWh"
+
+    def test_missing_or_legacy_unit_does_not_wipe_history(self):
+        # Legacy history persisted before `unit` existed adopts the first seen
+        # unit without losing its banked days.
+        legacy = heuristic.PriceSpreadHistory(
+            daily_spreads_c=(0.2, 0.3),
+            daily_medians_c=(0.4, 0.5),
+            current_date="2026-08-03",
+            current_date_max_spread_c=0.25,
+            current_date_median_c=0.45,
+            unit=None,
+        )
+        adopted = heuristic.update_price_spread_history(
+            legacy, "2026-08-03", 0.2, 0.45, unit="EUR/kWh"
+        )
+        assert adopted.daily_spreads_c == (0.2, 0.3)
+        assert adopted.unit == "EUR/kWh"
+        # Subsequent identical observation is a true no-op.
+        assert (
+            heuristic.update_price_spread_history(
+                adopted, "2026-08-03", 0.2, 0.45, unit="EUR/kWh"
+            )
+            is adopted
+        )
+        # Temporarily missing or blank unit preserves the stored unit and history.
+        assert (
+            heuristic.update_price_spread_history(
+                adopted, "2026-08-03", 0.2, 0.45, unit=None
+            )
+            is adopted
+        )
+        assert (
+            heuristic.update_price_spread_history(
+                adopted, "2026-08-03", 0.2, 0.45, unit="   "
+            )
+            is adopted
+        )
+
 
 class TestPriceSignificance:
     """`price_significance` — the combined taper that replaced a

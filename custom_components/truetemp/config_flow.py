@@ -732,7 +732,7 @@ class TrueTempOptionsFlow(config_entries.OptionsFlow):
                             CONF_EXCESS_HEAT_MARGIN_C, DEFAULT_EXCESS_HEAT_MARGIN_C,
                         ),
                     ): selector.NumberSelector(selector.NumberSelectorConfig(
-                        min=1.0, max=4.0, step=0.1, unit_of_measurement="°C",
+                        min=0.6, max=4.0, step=0.1, unit_of_measurement="°C",
                         mode=selector.NumberSelectorMode.BOX,
                     )),
                     vol.Required(
@@ -818,10 +818,10 @@ class TrueTempOptionsFlow(config_entries.OptionsFlow):
                     # zone's own price history rather than a fixed number,
                     # since no single constant means the same thing across
                     # every currency and sub-unit Nordpool can report in. min
-                    # deliberately allows exactly 0 for that reason; max/step
-                    # are otherwise unit-agnostic rather than trying to rescale
-                    # bounds by whatever unit `_price_unit` happens to read
-                    # this cycle.
+                    # deliberately allows exactly 0 for that reason; max is
+                    # omitted and step="any" so sub-unit (öre/kWh, cents/kWh),
+                    # per-MWh (EUR/MWh) and fine decimal (EUR/kWh) sensors are
+                    # all unconstrained.
                     vol.Required(
                         CONF_PRICE_SIGNIFICANCE_FLOOR,
                         default=current.get(
@@ -831,8 +831,7 @@ class TrueTempOptionsFlow(config_entries.OptionsFlow):
                     ): selector.NumberSelector(
                         selector.NumberSelectorConfig(
                             min=0,
-                            max=50,
-                            step=0.01,
+                            step="any",
                             unit_of_measurement=self._price_unit(),
                             mode="box",
                         )
