@@ -537,11 +537,13 @@ When measured indoor warmth exceeds the normal controller's correction range,
 TrueTemp can temporarily pause or reduce space heating across all output modes,
 with different capabilities:
 
-- **Outdoor spoofing** publishes **25 °C** immediately to request a
-  space-heating stop. Check that the pump's own space-heating stop temperature
-  is below 25 °C before testing.
-- **Heat-curve offset** requests the entity's lowest-heating bound, respecting
-  the configured sign inversion and the entity's supported integer range.
+- **Outdoor spoofing** adds the configured **Outdoor offset when paused**
+  (default **15 °C**, adjustable 5–50 °C under **Sun, wind, heat and price >
+  Advanced**, capped at **25 °C**) to the real outdoor temperature immediately
+  to reduce or stop space heating proportionally to the weather.
+- **Heat-curve offset** applies the configured **Outdoor offset when paused**
+  (default **15 °C**), respecting the configured sign inversion and clamped to
+  the entity's supported integer range.
 - **Indoor climate** requests the entity's minimum supported temperature.
 
 Offset and room-target outputs reduce heating on a best-effort basis and cannot
@@ -557,7 +559,7 @@ start and active pauses release immediately if the coldest configured room is
 at or below `comfort_min_c`):
 
 - Slow: at least 1.5 °C above target continuously for 45 minutes. The margin is
-  adjustable under Sun, wind, heat and price (0.6–4 °C).
+  adjustable under **Sun, wind, heat and price > Advanced** (0.6–4 °C).
 - Fast: rising at least 1 °C/hour and at least 1 °C above target continuously
   for 15 minutes. A fast rise freezes learning immediately, even below target.
 
@@ -616,10 +618,15 @@ demonstrate actual pump shutdown.
 
 `truetemp.pause_heating` temporarily suppresses heating in one zone. It adds no
 settings, switches or dashboard controls. Pass `config_entry_id` and optionally
-`duration` (default two hours; positive duration up to 24 hours). A new request
-replaces the remaining timer, but cannot extend one continuous pause beyond
-24 hours. `truetemp.resume_heating` ends the pause early; otherwise a dedicated
-timer releases it automatically, without waiting for the next regular poll.
+`duration` (default two hours, or one hour when **Fireplace / excess heat** is
+enabled; positive duration up to 24 hours). A new request replaces the remaining
+timer, but cannot extend one continuous pause beyond 24 hours. When **Fireplace
+/ excess heat** is enabled, the pause stays active past `duration` while the
+indoor temperature remains above `target + (excess_heat_margin_c - 0.5 °C)` (up
+to the 24-hour cap), then releases once indoor temperature cools to or below
+that threshold. `truetemp.resume_heating` ends the pause early regardless of
+temperature; otherwise a dedicated timer triggers release automatically when
+`duration` elapses, without waiting for the next regular poll.
 
 ```yaml
 action: truetemp.pause_heating
@@ -648,10 +655,12 @@ recovery are not restored after a Home Assistant restart or integration reload.
 
 All output modes support the request, with different capabilities:
 
-- **Outdoor spoofing** publishes 25 °C. Verify that the pump's heating-stop
-  threshold is below that and the output device accepts that temperature.
-- **Heat-curve offset** requests the entity's lowest-heating bound, respecting
-  the configured sign inversion and the entity's supported integer range.
+- **Outdoor spoofing** adds the configured **Outdoor offset when paused**
+  (default 15 °C, adjustable 5–50 °C under **Sun, wind, heat and price >
+  Advanced**, capped at 25 °C) to the real outdoor temperature.
+- **Heat-curve offset** applies the configured **Outdoor offset when paused**
+  (default 15 °C), respecting the configured sign inversion and clamped to the
+  entity's supported integer range.
 - **Indoor climate** requests the entity's minimum supported temperature.
 
 These are requests, not confirmation that heating or the compressor has

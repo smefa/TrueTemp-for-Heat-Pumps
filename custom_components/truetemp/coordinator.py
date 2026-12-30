@@ -75,6 +75,8 @@ from .excess_heat import (
 from .heating_pause import (
     HeatingPause,
     DEFAULT_DURATION_S,
+    DEFAULT_EXCESS_HEAT_DURATION_S,
+    HOLD_HYSTERESIS_C,
     advance as advance_heating_pause,
     request as request_heating_pause,
     release as release_heating_pause,
@@ -82,8 +84,10 @@ from .heating_pause import (
 from .const import (
     CONF_ENABLE_EXCESS_HEAT,
     CONF_EXCESS_HEAT_MARGIN_C,
+    CONF_EXCESS_HEAT_PAUSE_OFFSET_C,
     DEFAULT_ENABLE_EXCESS_HEAT,
     DEFAULT_EXCESS_HEAT_MARGIN_C,
+    DEFAULT_EXCESS_HEAT_PAUSE_OFFSET_C,
     CURVE_LIMIT_ERROR_C,
     CURVE_LIMIT_MARGIN_C,
     CURVE_LIMIT_MESSAGE_MAX,
@@ -174,6 +178,7 @@ from .heuristic import (
     initial_price_spread_history,
     price_significance,
     resolve_heating_hard_limit_engaged,
+    resolve_pause_outdoor_temp_c,
     seasonal_reference_price_c,
     solar_effect_of,
     today_price_spread_and_median_c,
@@ -1052,6 +1057,13 @@ class TrueTempCoordinator(DataUpdateCoordinator[HeuristicResult]):
                 self._manual_target_adjustment_c or self._pause_adjustment_c
             ),
             price_recovery_adjustment_c=self._price_recovery_adjustment_c,
+            pause_outdoor_offset_c=float(
+                _entry_value(
+                    self.entry,
+                    CONF_EXCESS_HEAT_PAUSE_OFFSET_C,
+                    DEFAULT_EXCESS_HEAT_PAUSE_OFFSET_C,
+                )
+            ),
         )
 
     # --- Source health as Repairs ---------------------------------------------
@@ -3091,8 +3103,18 @@ class TrueTempCoordinator(DataUpdateCoordinator[HeuristicResult]):
         )
         if self.heating_pause.active:
             stop_requested = self.output_mode == OUTPUT_MODE_OUTDOOR_SPOOF
+            pause_temp_c = resolve_pause_outdoor_temp_c(
+                float(
+                    _entry_value(
+                        self.entry,
+                        CONF_EXCESS_HEAT_PAUSE_OFFSET_C,
+                        DEFAULT_EXCESS_HEAT_PAUSE_OFFSET_C,
+                    )
+                ),
+                result.raw_outdoor_temp_c,
+            )
             result = replace(
-                result, compensated_outdoor_temp_c=OUTPUT_SANITY_MAX_C,
+                result, compensated_outdoor_temp_c=pause_temp_c,
                 price_braking=False, precharge_active=False, daily_pattern_c=0.0,
                 reason=("Heating stop requested by external pause" if stop_requested else
                         "Heating reduced by external pause; a full stop is not guaranteed"),
@@ -3151,9 +3173,18 @@ class TrueTempCoordinator(DataUpdateCoordinator[HeuristicResult]):
 
     async def _async_pause_due(self, _now: datetime) -> None:
         self._pause_timer_unsub = None
-        await self.async_resume_heating()
+        if self.excess_heat_enabled:
+            await self.async_request_refresh()
+        else:
+            await self.async_resume_heating()
 
-    async def async_pause_heating(self, duration_s: float = DEFAULT_DURATION_S) -> None:
+    async def async_pause_heating(self, duration_s: float | None = None) -> None:
+        if duration_s is None:
+            duration_s = (
+                DEFAULT_EXCESS_HEAT_DURATION_S
+                if self.excess_heat_enabled
+                else DEFAULT_DURATION_S
+            )
         if not self.is_active:
             raise ServiceValidationError("Enable TrueTemp compensation before pausing heating")
         if (
@@ -3212,12 +3243,23 @@ class TrueTempCoordinator(DataUpdateCoordinator[HeuristicResult]):
                 outdoor_c, bool(self.data and self.data.heating_hard_limit_engaged),
             )
         )
+        hold_above_target_c = (
+            max(
+                0.0,
+                float(_entry_value(
+                    self.entry, CONF_EXCESS_HEAT_MARGIN_C, DEFAULT_EXCESS_HEAT_MARGIN_C,
+                )) - HOLD_HYSTERESIS_C,
+            )
+            if self.excess_heat_enabled
+            else None
+        )
         self.heating_pause, self._pause_adjustment_c = advance_heating_pause(
             self.heating_pause, now_s=now, enabled=self.is_active,
             available=indoor_ok and outdoor_ready and self._pause_indoor_ready(contributing),
             indoor_c=indoor_c, coldest_c=min(self.indoor_sensor_readings.values(), default=None),
             target_c=self._effective_target_c, minimum_c=self.comfort_min_c,
             rise_hours=self._lag_result().rise_hours, recovery_allowed=recovery_allowed,
+            hold_above_target_c=hold_above_target_c,
         )
         self._pause_adjustment_c *= SPOOF_PER_INDOOR_C
         self._pause_since_learning |= self.heating_pause.learning_frozen(now)
@@ -3522,7 +3564,17 @@ class TrueTempCoordinator(DataUpdateCoordinator[HeuristicResult]):
                 HEAT_CURVE_OFFSET_FALLBACK_MAX_C,
             )
         if is_active and (result.heating_paused or result.excess_heat_source):
-            value = hi if self.heat_curve_offset_invert else lo
+            pause_offset = max(
+                0.0,
+                float(
+                    _entry_value(
+                        self.entry,
+                        CONF_EXCESS_HEAT_PAUSE_OFFSET_C,
+                        DEFAULT_EXCESS_HEAT_PAUSE_OFFSET_C,
+                    )
+                ),
+            )
+            value = pause_offset if self.heat_curve_offset_invert else -pause_offset
         value = round(max(lo, min(hi, value)))
         # Rounding can step past a fractional bound (max 1.5 -> 2), which the
         # service would reject; pull back to the nearest whole value inside.

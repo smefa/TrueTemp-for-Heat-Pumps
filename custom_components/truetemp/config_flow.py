@@ -43,8 +43,12 @@ from homeassistant.util import dt as dt_util
 from .const import (
     CONF_ENABLE_EXCESS_HEAT,
     CONF_EXCESS_HEAT_MARGIN_C,
+    CONF_EXCESS_HEAT_PAUSE_OFFSET_C,
     DEFAULT_ENABLE_EXCESS_HEAT,
     DEFAULT_EXCESS_HEAT_MARGIN_C,
+    DEFAULT_EXCESS_HEAT_PAUSE_OFFSET_C,
+    MAX_EXCESS_HEAT_PAUSE_OFFSET_C,
+    MIN_EXCESS_HEAT_PAUSE_OFFSET_C,
     CONFIG_ENTRY_VERSION,
     CONF_BACKUP_HEAT_ENTITY,
     CONF_COMFORT_MIN_C,
@@ -125,6 +129,11 @@ _ADVANCED_KEYS = (
     CONF_HEAT_PUMP_POWER_ENTITY,
     CONF_BACKUP_HEAT_ENTITY,
     CONF_PUMP_MODE_ENTITY,
+)
+
+_SOURCES_ADVANCED_KEYS = (
+    CONF_EXCESS_HEAT_MARGIN_C,
+    CONF_EXCESS_HEAT_PAUSE_OFFSET_C,
 )
 
 # Timeout for validating an OhmOnWifi host at options-save time. This happens
@@ -686,6 +695,10 @@ class TrueTempOptionsFlow(config_entries.OptionsFlow):
         current = self._current()
 
         if user_input is not None:
+            advanced = dict(user_input.pop(SECTION_ADVANCED, {}))
+            for key in _SOURCES_ADVANCED_KEYS:
+                if key in advanced:
+                    user_input[key] = advanced[key]
             return self._save(user_input)
 
         return self.async_show_form(
@@ -727,15 +740,6 @@ class TrueTempOptionsFlow(config_entries.OptionsFlow):
                         default=current.get(CONF_ENABLE_EXCESS_HEAT, DEFAULT_ENABLE_EXCESS_HEAT),
                     ): selector.BooleanSelector(),
                     vol.Required(
-                        CONF_EXCESS_HEAT_MARGIN_C,
-                        default=current.get(
-                            CONF_EXCESS_HEAT_MARGIN_C, DEFAULT_EXCESS_HEAT_MARGIN_C,
-                        ),
-                    ): selector.NumberSelector(selector.NumberSelectorConfig(
-                        min=0.6, max=4.0, step=0.1, unit_of_measurement="°C",
-                        mode=selector.NumberSelectorMode.BOX,
-                    )),
-                    vol.Required(
                         CONF_ENABLE_WIND_INPUT,
                         default=current.get(
                             CONF_ENABLE_WIND_INPUT, DEFAULT_ENABLE_WIND_INPUT
@@ -748,6 +752,43 @@ class TrueTempOptionsFlow(config_entries.OptionsFlow):
                             DEFAULT_ENABLE_WEATHER_LOOKAHEAD,
                         ),
                     ): selector.BooleanSelector(),
+                    vol.Required(SECTION_ADVANCED): section(
+                        vol.Schema(
+                            {
+                                vol.Required(
+                                    CONF_EXCESS_HEAT_MARGIN_C,
+                                    default=current.get(
+                                        CONF_EXCESS_HEAT_MARGIN_C,
+                                        DEFAULT_EXCESS_HEAT_MARGIN_C,
+                                    ),
+                                ): selector.NumberSelector(
+                                    selector.NumberSelectorConfig(
+                                        min=0.6,
+                                        max=4.0,
+                                        step=0.1,
+                                        unit_of_measurement="°C",
+                                        mode=selector.NumberSelectorMode.BOX,
+                                    )
+                                ),
+                                vol.Required(
+                                    CONF_EXCESS_HEAT_PAUSE_OFFSET_C,
+                                    default=current.get(
+                                        CONF_EXCESS_HEAT_PAUSE_OFFSET_C,
+                                        DEFAULT_EXCESS_HEAT_PAUSE_OFFSET_C,
+                                    ),
+                                ): selector.NumberSelector(
+                                    selector.NumberSelectorConfig(
+                                        min=MIN_EXCESS_HEAT_PAUSE_OFFSET_C,
+                                        max=MAX_EXCESS_HEAT_PAUSE_OFFSET_C,
+                                        step=1.0,
+                                        unit_of_measurement="°C",
+                                        mode=selector.NumberSelectorMode.BOX,
+                                    )
+                                ),
+                            }
+                        ),
+                        {"collapsed": True},
+                    ),
                 }
             ),
         )
@@ -781,6 +822,10 @@ class TrueTempOptionsFlow(config_entries.OptionsFlow):
         self, user_input: dict[str, Any] | None = None
     ) -> config_entries.ConfigFlowResult:
         if user_input is not None:
+            advanced = dict(user_input.pop(SECTION_ADVANCED, {}))
+            for key in _SOURCES_ADVANCED_KEYS:
+                if key in advanced:
+                    user_input[key] = advanced[key]
             return self._save(user_input)
 
         # Three fields, because the aggressiveness tier and the cold-caution

@@ -129,8 +129,7 @@
           "enable_solar_input": "Compensate for sunshine",
           "enable_wind_input": "Compensate for wind",
           "enable_weather_lookahead": "Act on the forecast",
-          "enable_excess_heat": "Fireplace / excess heat",
-          "excess_heat_margin_c": "Excess heat slow-trigger margin"
+          "enable_excess_heat": "Fireplace / excess heat"
         },
         "data_description": {
           "weather_entity": "Only used for the sun and wind forecast. Not needed if both are switched off below.",
@@ -138,8 +137,21 @@
           "enable_solar_input": "Backs off a little when the sun is warming the house. Only switch this on if your indoor sensor — or, with more than one configured, their combined reading — is somewhere the sun actually reaches. A sensor in a basement, a north-facing room or a hallway never sees the solar gain, so this would push the temperature down for a warming nothing you measure can confirm. Also pauses space heating during measured solar overheating (outdoor-spoof output only), using both fast and slow triggers.",
           "enable_wind_input": "Adds a little when wind is stripping heat out of the house. Leave this off unless you have an older, draughty house that you can feel getting colder in high wind. A reasonably sealed house barely responds to wind, and compensating for an effect that is not there just adds noise.",
           "enable_weather_lookahead": "Starts heating a little harder before a cold front or a rising wind actually arrives, instead of waiting for the house to cool first. Sun works the other way: it holds heat back before a burst of sunshine arrives, so the house doesn't overheat once the sun's own warmth lands. Each fades out as its change lands. Needs the weather forecast entity above.",
-          "enable_excess_heat": "Automatically pause or reduce space heating after measured excess warmth. Off by default. Sends 25°C in outdoor-spoof mode (pump must stop space heating below 25°C), or requests minimum heating in curve-offset and indoor-climate modes (full stop not guaranteed).",
-          "excess_heat_margin_c": "Degrees above the target for the 45-minute slow trigger. Fast trigger: +1°C for 15 minutes while rising at least 1°C/hour."
+          "enable_excess_heat": "Automatically pause or reduce space heating after measured excess warmth. Off by default. Applies the configured outdoor offset when paused (default +15°C, capped at 25°C) in outdoor-spoof and heat-curve offset modes, or requests minimum heating in indoor-climate mode (full stop not guaranteed)."
+        },
+        "sections": {
+          "advanced": {
+            "name": "Advanced",
+            "description": "Tuning options for excess-heat and external heating pauses. Most homes can leave these at their defaults.",
+            "data": {
+              "excess_heat_margin_c": "Excess heat slow-trigger margin",
+              "excess_heat_pause_offset_c": "Outdoor offset when paused"
+            },
+            "data_description": {
+              "excess_heat_margin_c": "Degrees above the target for the 45-minute slow trigger. Fast trigger: +1°C for 15 minutes while rising at least 1°C/hour.",
+              "excess_heat_pause_offset_c": "Outdoor temperature offset applied during excess-heat pauses and truetemp.pause_heating (default 15°C). Added to the real outdoor temperature in outdoor-spoof mode (capped at 25°C) and applied as a curve offset in heat-curve offset mode (clamped to the entity's bounds)."
+            }
+          }
         }
       },
       "price": {
@@ -456,7 +468,7 @@
       "description": "Temporarily suppress heating, then resume automatically with bounded recovery. Does not block hot water or guarantee a complete heating stop. Requires active compensation and fresh sensors.",
       "fields": {
         "config_entry_id": { "name": "Zone", "description": "Which TrueTemp zone to pause." },
-        "duration": { "name": "Duration", "description": "Defaults to 2 hours. Maximum 24 hours continuously; another request replaces the remaining timer." }
+        "duration": { "name": "Duration", "description": "Defaults to 2 hours (1 hour when Fireplace / excess heat is enabled, after which the pause continues while indoor temperature stays above target + margin − 0.5 °C). Maximum 24 hours continuously; another request replaces the remaining timer." }
       }
     },
     "resume_heating": {

@@ -129,8 +129,7 @@
           "enable_solar_input": "Kompensera för solsken",
           "enable_wind_input": "Kompensera för vind",
           "enable_weather_lookahead": "Agera på prognosen",
-          "enable_excess_heat": "Braskamin / överskottsvärme",
-          "excess_heat_margin_c": "Temperaturmarginal för långsam uppvärmning"
+          "enable_excess_heat": "Braskamin / överskottsvärme"
         },
         "data_description": {
           "weather_entity": "Används bara för sol- och vindprognosen. Behövs inte om båda är avstängda nedan.",
@@ -138,8 +137,21 @@
           "enable_solar_input": "Backar av lite när solen värmer huset. Slå bara på detta om din inomhusgivare — eller, med fler än en konfigurerad, deras kombinerade avläsning — sitter någonstans dit solen faktiskt når. En givare i en källare, ett norrvänt rum eller en hall ser aldrig solinstrålningen, så detta skulle sänka temperaturen för en uppvärmning som inget du mäter kan bekräfta. Pausar även rumsvärmen vid uppmätt övervärme från solen (endast simulerad utetemperatur), med både snabba och långsamma villkor.",
           "enable_wind_input": "Lägger till lite när vind drar ut värme ur huset. Låt detta vara avstängt om du inte har ett äldre, dragigt hus som du märker blir kallare i hård vind. Ett rimligt tätt hus reagerar knappt på vind, och att kompensera för en effekt som inte finns lägger bara till brus.",
           "enable_weather_lookahead": "Börjar värma lite hårdare innan en kallfront eller tilltagande vind faktiskt kommer, i stället för att vänta tills huset hunnit svalna. Solen fungerar tvärtom: värmen hålls tillbaka innan ett solskensskov kommer, så att huset inte överhettas när solens egen värme väl är här. Vardera effekt tonar ut när dess förändring är här. Kräver väderprognosentiteten ovan.",
-          "enable_excess_heat": "Pausa eller dra ner rumsvärmen automatiskt vid uppmätt överskottsvärme. Av som standard. Skickar 25°C vid simulerad utetemperatur (pumpens värmestopp måste ligga under 25°C), eller begär minimal värme vid kurvförskjutning och önskad rumstemperatur (fullt stopp garanteras inte).",
-          "excess_heat_margin_c": "Grader över börvärdet för det långsamma villkoret på 45 minuter. Snabbvillkor: +1°C i 15 minuter med minst 1°C/timmes ökning."
+          "enable_excess_heat": "Pausa eller dra ner rumsvärmen automatiskt vid uppmätt överskottsvärme. Av som standard. Lägger på den inställda utomhusoffseten vid paus (standard +15°C, max 25°C) vid simulerad utetemperatur och kurvförskjutning, eller begär minimal värme vid önskad rumstemperatur (fullt stopp garanteras inte)."
+        },
+        "sections": {
+          "advanced": {
+            "name": "Avancerat",
+            "description": "Finjustering för överskottsvärme och externa värmepauser. De flesta hem kan lämna dessa på standardvärdena.",
+            "data": {
+              "excess_heat_margin_c": "Temperaturmarginal för långsam uppvärmning",
+              "excess_heat_pause_offset_c": "Utomhusoffset vid paus"
+            },
+            "data_description": {
+              "excess_heat_margin_c": "Grader över börvärdet för det långsamma villkoret på 45 minuter. Snabbvillkor: +1°C i 15 minuter med minst 1°C/timmes ökning.",
+              "excess_heat_pause_offset_c": "Utomhusoffset som används under överskottsvärme och truetemp.pause_heating (standard 15°C). Läggs till den verkliga utomhustemperaturen vid simulerad utetemperatur (begränsat till 25°C) och används som kurvförskjutning i kurvförskjutningsläge (begränsat till entitetens gränser)."
+            }
+          }
         }
       },
       "price": {
@@ -456,7 +468,7 @@
       "description": "Minska värmen tillfälligt och återgå automatiskt med begränsad återhämtning. Stoppar inte varmvatten och garanterar inte ett fullständigt värmestopp. Kräver aktiv kompensering och färska mätvärden.",
       "fields": {
         "config_entry_id": { "name": "Zon", "description": "Vilken TrueTemp-zon som ska pausas." },
-        "duration": { "name": "Varaktighet", "description": "Standard är 2 timmar. Högst 24 timmar i sträck; en ny begäran ersätter återstående tid." }
+        "duration": { "name": "Varaktighet", "description": "Standard är 2 timmar (1 timme när Braskamin / överskottsvärme är aktiverat, varefter pausen fortsätter så länge innetemperaturen ligger över börvärde + marginal − 0,5 °C). Högst 24 timmar i sträck; en ny begäran ersätter återstående tid." }
       }
     },
     "resume_heating": {

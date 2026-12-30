@@ -115,8 +115,6 @@ pause_heating:
           integration: truetemp
     duration:
       required: false
-      default:
-        hours: 2
       selector:
         duration:
 

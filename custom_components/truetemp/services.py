@@ -50,7 +50,6 @@ from .const import (
     MIN_CONFIGURABLE_AUTHORITY_C,
     OUTPUT_MODE_OUTDOOR_SPOOF,
 )
-from .heating_pause import DEFAULT_DURATION_S
 from .vacation import (
     RECURRENCE_ONCE,
     RECURRENCE_WEEKLY,
@@ -75,7 +74,7 @@ _SERVICES_REGISTERED = f"{DOMAIN}_services_registered"
 
 _PAUSE_HEATING_SCHEMA = vol.Schema({
     vol.Required("config_entry_id"): cv.string,
-    vol.Optional("duration", default=DEFAULT_DURATION_S): cv.positive_time_period,
+    vol.Optional("duration"): cv.positive_time_period,
 })
 
 _RESUME_HEATING_SCHEMA = vol.Schema({vol.Required("config_entry_id"): cv.string})
@@ -310,7 +309,10 @@ async def _async_handle_pause_heating(call: ServiceCall) -> None:
         raise ServiceValidationError(
             translation_domain=DOMAIN, translation_key="service_entry_not_loaded",
         )
-    await entry.runtime_data.async_pause_heating(call.data["duration"].total_seconds())
+    duration = call.data.get("duration")
+    await entry.runtime_data.async_pause_heating(
+        None if duration is None else duration.total_seconds()
+    )
 
 
 async def _async_handle_resume_heating(call: ServiceCall) -> None:

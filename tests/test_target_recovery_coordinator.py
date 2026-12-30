@@ -92,6 +92,7 @@ def coordinator():
         advance_excess_heat=excess.advance,
         advance_heating_pause=pause.advance,
         release_heating_pause=pause.release,
+        HOLD_HYSTERESIS_C=pause.HOLD_HYSTERESIS_C,
         math=__import__("math"),
         _entry_value=lambda entry, key, default: entry.get(key, default),
         CONF_INDOOR_SENSOR_MAX_AGE_HOURS=const.CONF_INDOOR_SENSOR_MAX_AGE_HOURS,
@@ -538,6 +539,37 @@ def test_pause_between_learning_ticks_still_freezes_next_tick(coordinator):
     instance.refresh(indoor_contributing=frozenset({"room"}))
     assert seen[-1].heating_pause
     assert not instance._pause_since_learning
+
+
+def test_external_pause_holds_past_duration_using_excess_heat_margin(coordinator):
+    instance, clock, _ = coordinator
+    prepare_room(instance)
+    instance.excess_heat_enabled = True
+    # Default excess_heat_margin_c = 1.5 -> hold threshold = 1.0 C above 21.0 = 22.0 C.
+    instance.indoor_sensor_readings = {"room": 22.1}
+    instance.heating_pause = pause.request(pause.HeatingPause(), clock[0], 3600)
+    clock[0] += 3600
+    instance.refresh(indoor_temp_c=22.1, indoor_contributing=frozenset({"room"}))
+    assert instance.heating_pause.active
+    # Drops to 22.0 C -> releases with no recovery boost.
+    instance.indoor_sensor_readings = {"room": 22.0}
+    clock[0] += 300
+    instance.refresh(indoor_temp_c=22.0, indoor_contributing=frozenset({"room"}))
+    assert not instance.heating_pause.active
+    assert instance.heating_pause.release_reason == "duration elapsed"
+    assert instance._pause_adjustment_c == 0.0
+
+
+def test_external_pause_does_not_hold_when_excess_heat_disabled(coordinator):
+    instance, clock, _ = coordinator
+    prepare_room(instance)
+    instance.excess_heat_enabled = False
+    instance.indoor_sensor_readings = {"room": 23.0}
+    instance.heating_pause = pause.request(pause.HeatingPause(), clock[0], 3600)
+    clock[0] += 3600
+    instance.refresh(indoor_temp_c=23.0, indoor_contributing=frozenset({"room"}))
+    assert not instance.heating_pause.active
+    assert instance.heating_pause.release_reason == "duration elapsed"
 
 
 def _with_readings(instance, rise_minutes=240.0, count=3):

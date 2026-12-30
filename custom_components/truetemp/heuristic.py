@@ -137,6 +137,20 @@ MODEL_VERSION = "compose_v2"
 # heat pump if an upstream source misbehaves.
 OUTPUT_SANITY_MIN_C = -40.0
 OUTPUT_SANITY_MAX_C = 25.0
+DEFAULT_PAUSE_OUTDOOR_OFFSET_C = 15.0
+
+
+def resolve_pause_outdoor_temp_c(
+    pause_outdoor_offset_c: float, raw_outdoor_temp_c: float,
+) -> float:
+    """Outdoor temperature to publish during an excess-heat or external pause.
+
+    Adds a positive outdoor offset to the real outdoor temperature (so cold
+    days back off proportionally instead of jumping straight to summer stop),
+    clamped to the outdoor-spoof sanity bounds.
+    """
+    offset = max(0.0, pause_outdoor_offset_c)
+    return min(OUTPUT_SANITY_MAX_C, max(OUTPUT_SANITY_MIN_C, raw_outdoor_temp_c + offset))
 
 # Feedforward gains for the two optional weather inputs. See the module
 # docstring for why these are constants rather than configuration or learned
@@ -1183,6 +1197,9 @@ class HeuristicParams:
     # `price_recovery.py`). Unlike `manual_target_adjustment_c` it does not
     # disable price braking: a new brake simply takes over and this drops out.
     price_recovery_adjustment_c: float = 0.0
+    # Positive outdoor offset added to raw outdoor temperature during an
+    # excess-heat pause (clamped to OUTPUT_SANITY_MAX_C).
+    pause_outdoor_offset_c: float = DEFAULT_PAUSE_OUTDOOR_OFFSET_C
 
 
 @dataclass(frozen=True)
@@ -1310,13 +1327,20 @@ def compute(inputs: HeuristicInputs, params: HeuristicParams) -> HeuristicResult
         inputs.raw_outdoor_temp_c, inputs.prev_heating_hard_limit_engaged
     )
     if hard_limit or inputs.excess_heat_source:
+        published_temp_c = (
+            OUTPUT_SANITY_MAX_C
+            if hard_limit
+            else resolve_pause_outdoor_temp_c(
+                params.pause_outdoor_offset_c, inputs.raw_outdoor_temp_c
+            )
+        )
         # Hard limit: force the published value to the system's warmest
         # possible reading rather than merely passing raw through, so no
         # combination of learned offset, wind, sun or price can still leave
         # the pump calling for a trickle of heat this close to (or above) the
         # outdoor temperature it is supposedly holding. No partial credit.
         return HeuristicResult(
-            compensated_outdoor_temp_c=OUTPUT_SANITY_MAX_C,
+            compensated_outdoor_temp_c=published_temp_c,
             raw_outdoor_temp_c=inputs.raw_outdoor_temp_c,
             indoor_temp_c=inputs.indoor_temp_c,
             indoor_data_available=inputs.indoor_data_available,
@@ -1352,7 +1376,7 @@ def compute(inputs: HeuristicInputs, params: HeuristicParams) -> HeuristicResult
             seasonal_reference_spread_c=inputs.seasonal_reference_spread_c,
             reason=(
                 f"Excess heat pause ({inputs.excess_heat_source}); publishing "
-                f"{OUTPUT_SANITY_MAX_C:.1f}°C to request space-heating stop"
+                f"{published_temp_c:.1f}°C to request space-heating stop"
             ) if inputs.excess_heat_source else (
                 f"Raw outdoor {inputs.raw_outdoor_temp_c:.1f}°C at or above the "
                 f"{HEATING_HARD_LIMIT_C:.1f}°C hard limit; publishing "

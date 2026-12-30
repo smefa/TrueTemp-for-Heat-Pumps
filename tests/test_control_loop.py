@@ -329,7 +329,8 @@ def test_fireplace_pause_preserves_learning_through_release_and_recovery():
         ), heuristic.HeuristicParams(21.0, 18.0, False, enable_solar_input=False))
         offset = output.compensated_outdoor_temp_c - 5.0
         if pause.source:
-            assert output.compensated_outdoor_temp_c == 25.0
+            # raw_outdoor_temp_c=5.0 + default 15.0 pause offset = 20.0 C.
+            assert output.compensated_outdoor_temp_c == 20.0
     assert paused and released
 
 
