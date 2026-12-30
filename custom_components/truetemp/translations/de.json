@@ -129,8 +129,7 @@
           "enable_solar_input": "Sonneneinstrahlung ausgleichen",
           "enable_wind_input": "Wind ausgleichen",
           "enable_weather_lookahead": "Auf die Vorhersage reagieren",
-          "enable_excess_heat": "Kamin / überschüssige Wärme",
-          "excess_heat_margin_c": "Temperaturabstand für langsame Erwärmung"
+          "enable_excess_heat": "Kamin / überschüssige Wärme"
         },
         "data_description": {
           "weather_entity": "Wird nur für die Sonnen- und Windvorhersage genutzt. Nicht nötig, wenn beides unten ausgeschaltet ist.",
@@ -138,8 +137,21 @@
           "enable_solar_input": "Reduziert die Heizleistung etwas, wenn die Sonne das Haus aufwärmt. Nur einschalten, wenn dein Innensensor — oder, bei mehr als einem konfigurierten, ihr kombinierter Messwert — an einer Stelle sitzt, die die Sonne tatsächlich erreicht. Ein Sensor im Keller, in einem nach Norden ausgerichteten Raum oder im Flur bekommt den solaren Wärmegewinn nie mit — das würde die Temperatur für eine Erwärmung senken, die nichts, was du misst, bestätigen kann. Pausiert auch die Raumheizung bei gemessener solarer Überwärmung (nur Außentemperatursimulation), mit schneller und langsamer Auslösung.",
           "enable_wind_input": "Erhöht die Heizleistung etwas, wenn Wind dem Haus Wärme entzieht. Lass dies ausgeschaltet, außer du hast ein älteres, zugiges Haus, bei dem du bei starkem Wind spürbar auskühlende Räume bemerkst. Ein einigermaßen gut abgedichtetes Haus reagiert kaum auf Wind, und ein Ausgleich für einen nicht vorhandenen Effekt fügt nur Störrauschen hinzu.",
           "enable_weather_lookahead": "Heizt schon etwas stärker, bevor eine Kaltfront oder auffrischender Wind tatsächlich eintrifft, statt zu warten, bis das Haus ausgekühlt ist. Bei Sonne ist es umgekehrt: Die Wärme wird zurückgehalten, bevor ein Schub Sonnenschein eintrifft, damit das Haus nicht überhitzt, sobald die Sonnenwärme selbst ankommt. Jeder Effekt klingt ab, sobald seine Änderung eintritt. Benötigt die Wettervorhersage-Entität oben.",
-          "enable_excess_heat": "Raumheizung bei gemessener überschüssiger Wärme automatisch pausieren oder drosseln. Standardmäßig aus. Sendet 25°C bei Außentemperatursimulation (Heizgrenze muss unter 25°C liegen) oder fordert minimale Heizung bei Kurvenverschiebung und Raumzieltemperatur an (vollständiger Stopp nicht garantiert).",
-          "excess_heat_margin_c": "Grad über dem Sollwert für die langsame Auslösung nach 45 Minuten. Schnell: +1°C für 15 Minuten bei mindestens 1°C/Stunde Anstieg."
+          "enable_excess_heat": "Raumheizung bei gemessener überschüssiger Wärme automatisch pausieren oder drosseln. Standardmäßig aus. Wendet den eingestellten Außen-Offset bei Pause an (Standard +15°C, begrenzt auf 25°C) bei Außentemperatursimulation und Kurvenverschiebung, oder fordert minimale Heizung bei Raumzieltemperatur an (vollständiger Stopp nicht garantiert)."
+        },
+        "sections": {
+          "advanced": {
+            "name": "Erweitert",
+            "description": "Feineinstellungen für überschüssige Wärme und externe Heizpausen. Die meisten Haushalte können die Standardwerte belassen.",
+            "data": {
+              "excess_heat_margin_c": "Temperaturabstand für langsame Erwärmung",
+              "excess_heat_pause_offset_c": "Außen-Offset bei Pause"
+            },
+            "data_description": {
+              "excess_heat_margin_c": "Grad über dem Sollwert für die langsame Auslösung nach 45 Minuten. Schnell: +1°C für 15 Minuten bei mindestens 1°C/Stunde Anstieg.",
+              "excess_heat_pause_offset_c": "Außentemperatur-Offset bei überschüssiger Wärme und truetemp.pause_heating (Standard 15°C). Wird im Außentemperatur-Spoofing-Modus zur realen Außentemperatur addiert (begrenzt auf 25°C) und im Kurvenverschiebungsmodus als Offset angewendet (begrenzt auf den Bereich der Entität)."
+            }
+          }
         }
       },
       "price": {

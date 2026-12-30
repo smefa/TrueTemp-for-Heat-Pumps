@@ -27,8 +27,9 @@ compute = heuristic.compute
 
 @pytest.mark.parametrize("source", ["fireplace", "solar"])
 def test_excess_heat_output_is_immediate_and_separate_from_summer_latch(source):
+    # make_inputs() has raw_outdoor_temp_c=3.0; default pause offset is +15.0 -> 18.0 C.
     result = compute(make_inputs(excess_heat_source=source, learned_offset_c=-5.0), make_params())
-    assert result.compensated_outdoor_temp_c == 25.0
+    assert result.compensated_outdoor_temp_c == 18.0
     assert result.learned_offset_c == -5.0
     assert result.excess_heat_source == source
     assert not result.heating_hard_limit_engaged
@@ -36,7 +37,29 @@ def test_excess_heat_output_is_immediate_and_separate_from_summer_latch(source):
         make_inputs(prev_heating_hard_limit_engaged=result.heating_hard_limit_engaged),
         make_params(),
     )
-    assert resumed.compensated_outdoor_temp_c < 25.0
+    assert resumed.compensated_outdoor_temp_c < 18.0
+
+
+def test_excess_heat_pause_offset_scales_with_outdoor_and_caps_at_25():
+    cold = compute(
+        make_inputs(excess_heat_source="fireplace", raw_outdoor_temp_c=-20.0),
+        make_params(pause_outdoor_offset_c=15.0),
+    )
+    assert cold.compensated_outdoor_temp_c == -5.0
+    assert "-5.0°C" in cold.reason
+
+    mild = compute(
+        make_inputs(excess_heat_source="fireplace", raw_outdoor_temp_c=15.0),
+        make_params(pause_outdoor_offset_c=15.0),
+    )
+    assert mild.compensated_outdoor_temp_c == 25.0
+
+    hard_limit = compute(
+        make_inputs(raw_outdoor_temp_c=heuristic.HEATING_HARD_LIMIT_C),
+        make_params(pause_outdoor_offset_c=15.0),
+    )
+    assert hard_limit.heating_hard_limit_engaged
+    assert hard_limit.compensated_outdoor_temp_c == 25.0
 
 
 class TestManualTargetRecovery:

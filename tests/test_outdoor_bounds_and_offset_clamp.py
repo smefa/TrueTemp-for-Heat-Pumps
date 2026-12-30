@@ -68,7 +68,9 @@ def _load_coordinator_helpers():
         _entry_value=lambda entry, key, default: entry.get(key, default),
         CONF_OUTDOOR_TEMP_SENSOR=const.CONF_OUTDOOR_TEMP_SENSOR,
         CONF_OUTDOOR_SENSOR_MAX_AGE_HOURS=const.CONF_OUTDOOR_SENSOR_MAX_AGE_HOURS,
+        CONF_EXCESS_HEAT_PAUSE_OFFSET_C=const.CONF_EXCESS_HEAT_PAUSE_OFFSET_C,
         DEFAULT_OUTDOOR_SENSOR_MAX_AGE_HOURS=const.DEFAULT_OUTDOOR_SENSOR_MAX_AGE_HOURS,
+        DEFAULT_EXCESS_HEAT_PAUSE_OFFSET_C=const.DEFAULT_EXCESS_HEAT_PAUSE_OFFSET_C,
         OUTPUT_MODE_HEAT_CURVE_OFFSET=const.OUTPUT_MODE_HEAT_CURVE_OFFSET,
         OUTPUT_MODE_OUTDOOR_SPOOF=const.OUTPUT_MODE_OUTDOOR_SPOOF,
         OutdoorGuardState=outdoor_guard.GuardState,
@@ -233,7 +235,7 @@ class TestHeatCurveOffsetValueClamping:
         )
         # Raw delta is 25.0 - 0.8 = 24.2 -> clamped to +12 (not 24 or 572).
         assert coord.heat_curve_offset_value(self._result()) == 12
-        # Excess heat pause pins to hi (+12) when inverted, lo (-12) when not.
+        # Excess heat pause applies configured offset (default 15 -> clamped to +-12).
         assert coord.heat_curve_offset_value(
             self._result(excess_heat_source="fireplace")
         ) == 12
@@ -241,6 +243,15 @@ class TestHeatCurveOffsetValueClamping:
         assert coord.heat_curve_offset_value(
             self._result(excess_heat_source="fireplace")
         ) == -12
+        # A smaller configured pause offset (e.g. 8 C) is respected instead of slamming to -12.
+        coord.entry[const.CONF_EXCESS_HEAT_PAUSE_OFFSET_C] = 8.0
+        assert coord.heat_curve_offset_value(
+            self._result(excess_heat_source="fireplace")
+        ) == -8
+        coord.heat_curve_offset_invert = True
+        assert coord.heat_curve_offset_value(
+            self._result(excess_heat_source="fireplace")
+        ) == 8
 
     def test_fallback_bounds_when_no_target_entity_configured(self):
         coord, _ = _make_coord(

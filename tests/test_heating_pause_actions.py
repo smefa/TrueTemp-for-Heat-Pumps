@@ -64,8 +64,10 @@ def control():
         CONF_INDOOR_SENSOR_MAX_AGE_HOURS=const.CONF_INDOOR_SENSOR_MAX_AGE_HOURS,
         CONF_OUTDOOR_TEMP_SENSOR=const.CONF_OUTDOOR_TEMP_SENSOR,
         CONF_OUTDOOR_SENSOR_MAX_AGE_HOURS=const.CONF_OUTDOOR_SENSOR_MAX_AGE_HOURS,
+        CONF_EXCESS_HEAT_PAUSE_OFFSET_C=const.CONF_EXCESS_HEAT_PAUSE_OFFSET_C,
         DEFAULT_INDOOR_SENSOR_MAX_AGE_HOURS=const.DEFAULT_INDOOR_SENSOR_MAX_AGE_HOURS,
         DEFAULT_OUTDOOR_SENSOR_MAX_AGE_HOURS=const.DEFAULT_OUTDOOR_SENSOR_MAX_AGE_HOURS,
+        DEFAULT_EXCESS_HEAT_PAUSE_OFFSET_C=const.DEFAULT_EXCESS_HEAT_PAUSE_OFFSET_C,
         OUTPUT_MODE_OUTDOOR_SPOOF=const.OUTPUT_MODE_OUTDOOR_SPOOF,
         OUTPUT_MODE_HEAT_CURVE_OFFSET=const.OUTPUT_MODE_HEAT_CURVE_OFFSET,
         OUTPUT_MODE_INDOOR_CLIMATE=const.OUTPUT_MODE_INDOOR_CLIMATE,
@@ -75,6 +77,7 @@ def control():
         INDOOR_CLIMATE_FALLBACK_MIN_C=5, INDOOR_CLIMATE_FALLBACK_MAX_C=30,
         OUTPUT_WRITE_TOLERANCE_C=0.05, ATTR_TEMPERATURE="temperature",
         heating_hard_limit_offset_c=heuristic.heating_hard_limit_offset_c,
+        resolve_pause_outdoor_temp_c=heuristic.resolve_pause_outdoor_temp_c,
         heat_curve_offset_c=heuristic.heat_curve_offset_c,
         indoor_setpoint=heuristic.indoor_setpoint,
         TemperatureConverter=SimpleNamespace(convert=convert_temperature),
@@ -246,9 +249,20 @@ def test_outdoor_pause_pushes_warm_value_on_both_channels(control):
     asyncio.run(instance._async_push_output(output))
     assert output.heating_paused
     assert "stop requested" in output.reason
-    instance._async_push_ohmonwifi.assert_awaited_once_with("pump.local", 25.0)
-    instance._async_push_number_entity.assert_awaited_once_with("number.outdoor", 25.0)
+    # result() has raw_outdoor_temp_c=0.0; default pause offset is +15.0 -> 15.0 C.
+    instance._async_push_ohmonwifi.assert_awaited_once_with("pump.local", 15.0)
+    instance._async_push_number_entity.assert_awaited_once_with("number.outdoor", 15.0)
     instance.hass.services.async_call.assert_not_awaited()
+
+
+def test_outdoor_pause_respects_configured_offset_and_ceiling(control):
+    instance, _, _ = control
+    instance.entry[const.CONF_EXCESS_HEAT_PAUSE_OFFSET_C] = 10.0
+    asyncio.run(instance.async_pause_heating())
+    cold = replace(result(), raw_outdoor_temp_c=-20.0)
+    assert instance._apply_heating_pause(cold).compensated_outdoor_temp_c == -10.0
+    warm = replace(result(), raw_outdoor_temp_c=18.0)
+    assert instance._apply_heating_pause(warm).compensated_outdoor_temp_c == 25.0
 
 
 @pytest.mark.parametrize("mode", [

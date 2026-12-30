@@ -133,6 +133,7 @@ CONF_PRICE_SIGNIFICANCE_FLOOR = "price_significance_floor"
 CONF_ENABLE_SOLAR_INPUT = "enable_solar_input"
 CONF_ENABLE_EXCESS_HEAT = "enable_excess_heat"
 CONF_EXCESS_HEAT_MARGIN_C = "excess_heat_margin_c"
+CONF_EXCESS_HEAT_PAUSE_OFFSET_C = "excess_heat_pause_offset_c"
 CONF_ENABLE_WIND_INPUT = "enable_wind_input"
 # Whether to act on the weather forecast — outdoor temperature and wind
 # pre-ramp ahead of a cold front the way price compensation already acts
@@ -215,6 +216,7 @@ KNOWN_CONFIG_KEYS = frozenset(
         CONF_ENABLE_SOLAR_INPUT,
         CONF_ENABLE_EXCESS_HEAT,
         CONF_EXCESS_HEAT_MARGIN_C,
+        CONF_EXCESS_HEAT_PAUSE_OFFSET_C,
         CONF_ENABLE_WIND_INPUT,
         CONF_ENABLE_WEATHER_LOOKAHEAD,
         CONF_ENABLE_DATA_LOGGING,
@@ -246,6 +248,9 @@ DEFAULT_PRICE_SIGNIFICANCE_FLOOR = 0.0
 DEFAULT_ENABLE_SOLAR_INPUT = True
 DEFAULT_ENABLE_EXCESS_HEAT = False
 DEFAULT_EXCESS_HEAT_MARGIN_C = 1.5
+DEFAULT_EXCESS_HEAT_PAUSE_OFFSET_C = 15.0
+MIN_EXCESS_HEAT_PAUSE_OFFSET_C = 5.0
+MAX_EXCESS_HEAT_PAUSE_OFFSET_C = 50.0
 DEFAULT_ENABLE_WIND_INPUT = False
 # Off, for the same reason compensation itself ships off: an upgrade must not
 # silently change what an existing install publishes.
