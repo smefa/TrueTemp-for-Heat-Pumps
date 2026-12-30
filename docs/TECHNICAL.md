@@ -616,10 +616,15 @@ demonstrate actual pump shutdown.
 
 `truetemp.pause_heating` temporarily suppresses heating in one zone. It adds no
 settings, switches or dashboard controls. Pass `config_entry_id` and optionally
-`duration` (default two hours; positive duration up to 24 hours). A new request
-replaces the remaining timer, but cannot extend one continuous pause beyond
-24 hours. `truetemp.resume_heating` ends the pause early; otherwise a dedicated
-timer releases it automatically, without waiting for the next regular poll.
+`duration` (default two hours, or one hour when **Fireplace / excess heat** is
+enabled; positive duration up to 24 hours). A new request replaces the remaining
+timer, but cannot extend one continuous pause beyond 24 hours. When **Fireplace
+/ excess heat** is enabled, the pause stays active past `duration` while the
+indoor temperature remains above `target + (excess_heat_margin_c - 0.5 °C)` (up
+to the 24-hour cap), then releases once indoor temperature cools to or below
+that threshold. `truetemp.resume_heating` ends the pause early regardless of
+temperature; otherwise a dedicated timer triggers release automatically when
+`duration` elapses, without waiting for the next regular poll.
 
 ```yaml
 action: truetemp.pause_heating

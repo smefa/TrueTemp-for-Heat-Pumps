@@ -53,6 +53,47 @@ def test_renewal_cannot_extend_a_continuous_pause_past_24_hours():
     assert state.deadline_s == 87400
 
 
+def test_hold_above_target_extends_pause_after_duration_until_cooled():
+    state = pause.request(pause.HeatingPause(), 1000, 3600)
+    # Past duration, still above 21.0 + 1.0 = 22.0 -> stays paused.
+    state, adjustment = advance(
+        state, now=4600, indoor_c=22.1, coldest_c=22.1, hold_above_target_c=1.0,
+    )
+    assert state.active
+    assert adjustment == 0.0
+    # Cools to 22.0 -> releases immediately with no boost.
+    state, adjustment = advance(
+        state, now=5200, indoor_c=22.0, coldest_c=22.0, hold_above_target_c=1.0,
+    )
+    assert not state.active
+    assert state.release_reason == "duration elapsed"
+    assert adjustment == 0.0
+
+
+def test_hold_above_target_still_caps_at_24_hours_and_respects_safety():
+    state = pause.request(pause.HeatingPause(), 1000, 3600)
+    # Renewing during post-duration hold cannot bypass the 24h cap.
+    state, _ = advance(
+        state, now=80000, indoor_c=23.0, coldest_c=23.0, hold_above_target_c=1.0,
+    )
+    assert state.active
+    renewed = pause.request(state, 80000, 86400)
+    assert renewed.started_s == 1000
+    assert renewed.deadline_s == 87400
+    # Safety floor still releases during hold.
+    cold, _ = advance(
+        state, now=80100, indoor_c=23.0, coldest_c=18.0, hold_above_target_c=1.0,
+    )
+    assert not cold.active
+    assert cold.release_reason == "minimum indoor temperature"
+    # 24h hard cap still releases even if indoor stays hot.
+    capped, _ = advance(
+        state, now=87400, indoor_c=23.0, coldest_c=23.0, hold_above_target_c=1.0,
+    )
+    assert not capped.active
+    assert capped.release_reason == "maximum duration elapsed"
+
+
 @pytest.mark.parametrize("changes, reason", [
     ({"enabled": False}, "compensation disabled"),
     ({"available": False}, "indoor sensor unavailable"),

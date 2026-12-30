@@ -55,6 +55,7 @@ def control():
         time=SimpleNamespace(monotonic=lambda: clock[0]), math=math,
         dt_util=SimpleNamespace(utcnow=lambda: datetime.now(timezone.utc)),
         timedelta=timedelta, replace=replace, DEFAULT_DURATION_S=pause.DEFAULT_DURATION_S,
+        DEFAULT_EXCESS_HEAT_DURATION_S=pause.DEFAULT_EXCESS_HEAT_DURATION_S,
         request_heating_pause=pause.request, release_heating_pause=pause.release,
         ServiceValidationError=ValidationError, async_call_later=timer,
         HeuristicParams=heuristic.HeuristicParams, SPOOF_PER_INDOOR_C=1.0,
@@ -88,6 +89,7 @@ def control():
     instance = SimpleNamespace(
         heating_pause=pause.HeatingPause(), _pause_adjustment_c=0.0,
         _pause_since_learning=False, _pause_timer_unsub=None,
+        excess_heat_enabled=False,
         is_active=True, output_held=False, last_update_success=True, comfort_min_c=18.0,
         indoor_sensor_readings={"room": 21.0}, indoor_sensor_total_configured=1,
         _indoor_held_sensors=frozenset(),
@@ -135,6 +137,28 @@ def test_action_defaults_to_two_hours_and_refreshes_immediately(control):
     assert timer.call_args.args[1] == 7200
     assert instance._pause_since_learning
     instance.async_request_refresh.assert_awaited_once()
+
+
+def test_action_defaults_to_one_hour_when_excess_heat_enabled(control):
+    instance, _, timer = control
+    instance.excess_heat_enabled = True
+    asyncio.run(instance.async_pause_heating())
+    assert instance.heating_pause.deadline_s == 4600
+    assert timer.call_args.args[1] == 3600
+    # Explicit duration is still honored when excess heat is enabled.
+    asyncio.run(instance.async_pause_heating(9000))
+    assert instance.heating_pause.deadline_s == 10000
+    assert timer.call_args.args[1] == 9000
+
+
+def test_timer_triggers_refresh_when_excess_heat_enabled(control):
+    instance, _, timer = control
+    instance.excess_heat_enabled = True
+    asyncio.run(instance.async_pause_heating())
+    asyncio.run(timer.call_args.args[2](None))
+    # Pause stays active until _advance_heating_pause evaluates indoor temp on refresh.
+    assert instance.heating_pause.active
+    assert instance.async_request_refresh.await_count == 2
 
 
 def test_repeated_request_replaces_timer_and_cancels_old_callback(control):
@@ -439,3 +463,22 @@ def test_action_routes_to_requested_loaded_zone(name, method):
     asyncio.run(namespace[name](call))
     resolve.assert_called_once_with(call.hass, "second-zone")
     getattr(runtime, method).assert_awaited_once_with(*([7200.0] if "pause_" in name else []))
+
+
+def test_pause_action_omitted_duration_passes_none():
+    path = Path(__file__).parent.parent / "custom_components/truetemp/services.py"
+    tree = ast.parse(path.read_text(encoding="utf-8"))
+    handler = next(
+        node for node in tree.body if getattr(node, "name", None) == "_async_handle_pause_heating"
+    )
+    runtime = SimpleNamespace(async_pause_heating=AsyncMock())
+    entry = SimpleNamespace(state="loaded", runtime_data=runtime)
+    resolve = Mock(return_value=entry)
+    namespace = dict(_resolve_entry=resolve,
+                     ConfigEntryState=SimpleNamespace(LOADED="loaded"),
+                     ServiceValidationError=ValidationError, DOMAIN="truetemp")
+    body = ast.parse("from __future__ import annotations").body + [handler]
+    exec(compile(ast.Module(body=body, type_ignores=[]), str(path), "exec"), namespace)
+    call = SimpleNamespace(hass=object(), data={"config_entry_id": "zone-1"})
+    asyncio.run(namespace["_async_handle_pause_heating"](call))
+    runtime.async_pause_heating.assert_awaited_once_with(None)

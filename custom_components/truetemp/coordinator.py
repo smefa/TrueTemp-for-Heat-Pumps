@@ -75,6 +75,8 @@ from .excess_heat import (
 from .heating_pause import (
     HeatingPause,
     DEFAULT_DURATION_S,
+    DEFAULT_EXCESS_HEAT_DURATION_S,
+    HOLD_HYSTERESIS_C,
     advance as advance_heating_pause,
     request as request_heating_pause,
     release as release_heating_pause,
@@ -3151,9 +3153,18 @@ class TrueTempCoordinator(DataUpdateCoordinator[HeuristicResult]):
 
     async def _async_pause_due(self, _now: datetime) -> None:
         self._pause_timer_unsub = None
-        await self.async_resume_heating()
+        if self.excess_heat_enabled:
+            await self.async_request_refresh()
+        else:
+            await self.async_resume_heating()
 
-    async def async_pause_heating(self, duration_s: float = DEFAULT_DURATION_S) -> None:
+    async def async_pause_heating(self, duration_s: float | None = None) -> None:
+        if duration_s is None:
+            duration_s = (
+                DEFAULT_EXCESS_HEAT_DURATION_S
+                if self.excess_heat_enabled
+                else DEFAULT_DURATION_S
+            )
         if not self.is_active:
             raise ServiceValidationError("Enable TrueTemp compensation before pausing heating")
         if (
@@ -3212,12 +3223,23 @@ class TrueTempCoordinator(DataUpdateCoordinator[HeuristicResult]):
                 outdoor_c, bool(self.data and self.data.heating_hard_limit_engaged),
             )
         )
+        hold_above_target_c = (
+            max(
+                0.0,
+                float(_entry_value(
+                    self.entry, CONF_EXCESS_HEAT_MARGIN_C, DEFAULT_EXCESS_HEAT_MARGIN_C,
+                )) - HOLD_HYSTERESIS_C,
+            )
+            if self.excess_heat_enabled
+            else None
+        )
         self.heating_pause, self._pause_adjustment_c = advance_heating_pause(
             self.heating_pause, now_s=now, enabled=self.is_active,
             available=indoor_ok and outdoor_ready and self._pause_indoor_ready(contributing),
             indoor_c=indoor_c, coldest_c=min(self.indoor_sensor_readings.values(), default=None),
             target_c=self._effective_target_c, minimum_c=self.comfort_min_c,
             rise_hours=self._lag_result().rise_hours, recovery_allowed=recovery_allowed,
+            hold_above_target_c=hold_above_target_c,
         )
         self._pause_adjustment_c *= SPOOF_PER_INDOOR_C
         self._pause_since_learning |= self.heating_pause.learning_frozen(now)

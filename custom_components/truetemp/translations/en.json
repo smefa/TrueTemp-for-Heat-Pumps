@@ -456,7 +456,7 @@
       "description": "Temporarily suppress heating, then resume automatically with bounded recovery. Does not block hot water or guarantee a complete heating stop. Requires active compensation and fresh sensors.",
       "fields": {
         "config_entry_id": { "name": "Zone", "description": "Which TrueTemp zone to pause." },
-        "duration": { "name": "Duration", "description": "Defaults to 2 hours. Maximum 24 hours continuously; another request replaces the remaining timer." }
+        "duration": { "name": "Duration", "description": "Defaults to 2 hours (1 hour when Fireplace / excess heat is enabled, after which the pause continues while indoor temperature stays above target + margin − 0.5 °C). Maximum 24 hours continuously; another request replaces the remaining timer." }
       }
     },
     "resume_heating": {
